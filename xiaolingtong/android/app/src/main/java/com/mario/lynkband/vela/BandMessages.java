@@ -34,7 +34,15 @@ final class BandMessages {
     private static final int INSTALL_VERSION_MARKER = 114514;
     private static final byte[] EMPTY = new byte[0];
 
-    record Response(int type, int action, int status, int sliceLength) {}
+    record Response(int type, int action, int status, int sliceLength, int retained, byte[] dataId) {
+        int resumeOffset(byte[] expectedId, int length) throws InstallFailure {
+            if (retained < 0 || retained > length)
+                throw new InstallFailure("设备报告的 RPK 续传位置超出文件范围。");
+            if ((retained > 0 || dataId.length > 0) && !java.util.Arrays.equals(dataId, expectedId))
+                throw new InstallFailure("设备报告的 RPK 摘要与所选文件不一致。");
+            return retained;
+        }
+    }
     record Challenge(byte[] nonce, byte[] hmac) {}
     enum AuthStatus { APPROVED, REJECTED, ERROR, UNSPECIFIED }
     record AuthReply(AuthStatus status, int errorCode) {}
@@ -142,15 +150,16 @@ final class BandMessages {
         int action = packet.number(2);
         if (type == APP && action == PREPARE_APP) {
             Fields prepare = packet.message(APP_PAYLOAD).message(3);
-            return new Response(type, action, prepare.number(1), prepare.number(2));
+            return new Response(type, action, prepare.number(1), prepare.number(2), 0, EMPTY);
         }
         if (type == MASS && action == PREPARE_MASS) {
             Fields prepare = packet.message(MASS_PAYLOAD).message(2);
-            return new Response(type, action, prepare.number(2), prepare.number(5));
+            return new Response(type, action, prepare.number(2), prepare.number(5),
+                    prepare.numbers().getOrDefault(4, 0), prepare.bytes(1));
         }
         if (type == APP && action == INSTALL_RESULT) {
             Fields result = packet.message(APP_PAYLOAD).message(4);
-            return new Response(type, action, result.number(1), -1);
+            return new Response(type, action, result.number(1), -1, 0, EMPTY);
         }
         return null;
     }
@@ -177,7 +186,7 @@ final class BandMessages {
             switch ((int) (tag & 7)) {
                 case 0 -> {
                     long value = readVarint(input);
-                    if (value >= 0 && value <= Integer.MAX_VALUE) fields.numbers().put(field, (int) value);
+                    fields.numbers().put(field, value >= 0 && value <= Integer.MAX_VALUE ? (int) value : -1);
                 }
                 case 1 -> skip(input, 8);
                 case 2 -> {

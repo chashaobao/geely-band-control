@@ -118,7 +118,7 @@ final class BandProtocol implements AutoCloseable {
                     "selected_slice", sliceLength, "window", window);
             requireAccepted(transfer, "手环拒绝接收安装包");
             stage = Stage.TRANSFER;
-            sendPackage(rpk, contentId, sliceLength, progress);
+            sendPackage(rpk, contentId, sliceLength, transfer.resumeOffset(contentId, rpk.length), progress);
             transferCompleted = true;
 
             stage = Stage.RECEIPT;
@@ -346,16 +346,18 @@ final class BandProtocol implements AutoCloseable {
         fromBandKey = null;
     }
 
-    private void sendPackage(byte[] rpk, byte[] contentId, int sliceLength, Progress progress)
+    private void sendPackage(byte[] rpk, byte[] contentId, int sliceLength, int retained, Progress progress)
             throws Exception {
         if (sliceLength <= TRANSFER_HEADER || sliceLength > 0xffff) {
             throw new InstallFailure("手环返回了无效的传输分片长度");
         }
-        byte[] content = envelope(rpk, contentId);
+        byte[] content = envelope(rpk, contentId, retained);
         int chunkSize = sliceLength - TRANSFER_HEADER;
         int chunks = (content.length + chunkSize - 1) / chunkSize;
         if (chunks > 0xffff) throw new InstallFailure("安装包超出手环传输限制");
-        progress.report("正在发送 RPK", 0);
+        String stage = retained == 0 ? "正在发送 RPK" : "正在续传 RPK";
+        int startPercent = (int) ((long) retained * 100 / rpk.length);
+        progress.report(stage, startPercent);
         trace.event("transfer.begin", "frames", chunks, "frame_data_bytes", chunkSize);
         for (int chunk = 0; chunk < chunks;) {
             int windowEnd = Math.min(chunk + window, chunks);
@@ -373,7 +375,7 @@ final class BandProtocol implements AutoCloseable {
                 sequence = (sequence + 1) & 0xff;
             }
             sendWindow(frames, firstSequence, windowEnd - frames.length + 1, chunks);
-            progress.report("正在发送 RPK", chunk * 100 / chunks);
+            progress.report(stage, startPercent + chunk * (100 - startPercent) / chunks);
         }
     }
 
@@ -483,9 +485,14 @@ final class BandProtocol implements AutoCloseable {
     }
 
     static byte[] envelope(byte[] rpk, byte[] contentId) {
-        ByteBuffer content = ByteBuffer.allocate(rpk.length + 26).order(ByteOrder.LITTLE_ENDIAN)
+        return envelope(rpk, contentId, 0);
+    }
+
+    private static byte[] envelope(byte[] rpk, byte[] contentId, int retained) {
+        int remaining = rpk.length - retained;
+        ByteBuffer content = ByteBuffer.allocate(remaining + 26).order(ByteOrder.LITTLE_ENDIAN)
                 .put((byte) 0).put((byte) BandMessages.APP_DATA).put(contentId)
-                .putInt(rpk.length).put(rpk);
+                .putInt(remaining).put(rpk, retained, remaining);
         CRC32 crc = new CRC32();
         crc.update(content.array(), 0, content.position());
         return content.putInt((int) crc.getValue()).array();

@@ -179,7 +179,28 @@ public class BandProtocolTest {
         assertTrue(message, message.contains("毫秒"));
     }
 
-    private enum Peer { NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO, REJECT_THIRD, CLOSE_AFTER_SIXTEEN }
+    @Test(timeout = 10000)
+    public void retriesRpkFromBytesRetainedByDevice() throws Exception {
+        assertEquals(BandProtocol.Result.CONFIRMED,
+                exchange(0, false, false, IdleProbe.NONE, false, Peer.RETAINED));
+    }
+
+    @Test public void invalidResumeInfoStopsBeforeWritingRpk() throws Exception {
+        byte[] id = new byte[16];
+        assertThrows(InstallFailure.class, () -> new BandMessages.Response(22, 0, 0, 4096, 1, new byte[0]).resumeOffset(id, 20));
+        assertThrows(InstallFailure.class, () -> new BandMessages.Response(22, 0, 0, 4096, 21, id).resumeOffset(id, 20));
+        byte[] other = id.clone();
+        other[0] = 1;
+        assertThrows(InstallFailure.class, () -> new BandMessages.Response(22, 0, 0, 4096, 10, other).resumeOffset(id, 20));
+    }
+
+    @Test(timeout = 10000)
+    public void finalizesFullyRetainedRpkWithoutResendingFileBytes() throws Exception {
+        assertEquals(BandProtocol.Result.CONFIRMED,
+                exchange(0, false, false, IdleProbe.NONE, false, Peer.FULLY_RETAINED));
+    }
+
+    private enum Peer { FULLY_RETAINED, RETAINED, NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO, REJECT_THIRD, CLOSE_AFTER_SIXTEEN }
 
     private static BandProtocol.Result exchange(int receiptCode, boolean rejectOnePart, boolean emptyConfirmation,
                                                 IdleProbe idleProbe) throws Exception {
@@ -305,7 +326,10 @@ public class BandProtocolTest {
         byte[] contentId = MessageDigest.getInstance("MD5").digest(rpk);
         assertArrayEquals(BandMessages.prepareTransfer(contentId, rpk.length), decrypted(nextData(input), toBand));
         int slice = peer == Peer.NORMAL ? 96 : 12288;
-        byte[] massReply = BandMessages.join(BandMessages.number(2, 0),
+        int retained = peer == Peer.FULLY_RETAINED ? rpk.length : peer == Peer.RETAINED ? 12345 : 0;
+        byte[] resume = retained == 0 ? new byte[0] : BandMessages.join(
+                BandMessages.bytes(1, contentId), BandMessages.number(4, retained));
+        byte[] massReply = BandMessages.join(BandMessages.number(2, 0), resume,
                 rejectOnePart ? new byte[0] : BandMessages.number(5, slice));
         reply(output, 5, BandMessages.join(hex("08161000"),
                 BandMessages.bytes(24, BandMessages.bytes(2, massReply))), toPhone);
@@ -332,7 +356,8 @@ public class BandProtocolTest {
             assertEquals(2, bytes.get());
             assertEquals(1, bytes.get());
             int count = bytes.getShort() & 0xffff;
-            assertTrue(count > 18);
+            if (peer == Peer.FULLY_RETAINED) assertEquals(1, count);
+            else assertTrue(count > 18);
             assertEquals(part, bytes.getShort() & 0xffff);
             if (peer == Peer.CLOSE_AFTER_TWO && part == 3) return;
             if (peer == Peer.CLOSE_AFTER_SIXTEEN && part == 16) return;
@@ -356,7 +381,24 @@ public class BandProtocolTest {
             }
             if (part == count) break;
         }
-        assertArrayEquals(BandProtocol.envelope(rpk, contentId), uploaded.toByteArray());
+        if (retained > 0) {
+            ByteBuffer wire = ByteBuffer.wrap(uploaded.toByteArray()).order(ByteOrder.LITTLE_ENDIAN);
+            assertEquals(0, wire.get());
+            assertEquals(64, wire.get());
+            byte[] id = new byte[16];
+            wire.get(id);
+            assertArrayEquals(contentId, id);
+            assertEquals(rpk.length - retained, wire.getInt());
+            byte[] tail = new byte[rpk.length - retained];
+            wire.get(tail);
+            assertArrayEquals(Arrays.copyOfRange(rpk, retained, rpk.length), tail);
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            crc.update(wire.array(), 0, wire.position());
+            assertEquals((int) crc.getValue(), wire.getInt());
+            assertFalse(wire.hasRemaining());
+        } else {
+            assertArrayEquals(BandProtocol.envelope(rpk, contentId), uploaded.toByteArray());
+        }
         if (receiptCode >= 0) {
             BandWire.Frame confirmation = BandWire.decode(input);
             assertEquals(BandWire.ACK, confirmation.type());
