@@ -81,14 +81,18 @@ final class BandWire implements AutoCloseable {
                 if (frame.type() == SESSION && frame.payload().length > 0) {
                     trace.event("wire.session_command", "command", frame.payload()[0] & 0xff, "seq", frame.sequence());
                 }
-                if (frame.type() == DATA && !frame.fast()) write(encode(ACK, frame.sequence(), EMPTY));
-                synchronized (incoming) {
-                    if (!collecting) {
-                        if (frame.type() == DATA) {
-                            trace.event("wire.idle_data", "seq", frame.sequence(), "bytes", frame.payload().length);
+                // Keep a decoded device result even if the peer closes before our ACK is written.
+                try {
+                    if (frame.type() == DATA && !frame.fast()) write(encode(ACK, frame.sequence(), EMPTY));
+                } finally {
+                    synchronized (incoming) {
+                        if (!collecting) {
+                            if (frame.type() == DATA) {
+                                trace.event("wire.idle_data", "seq", frame.sequence(), "bytes", frame.payload().length);
+                            }
+                        } else if (!incoming.offer(frame)) {
+                            throw new IOException("Too many Bluetooth replies");
                         }
-                    } else if (!incoming.offer(frame)) {
-                        throw new IOException("Too many Bluetooth replies");
                     }
                 }
             }

@@ -159,7 +159,15 @@ public class BandProtocolTest {
     }
 
     private enum IdleProbe { NONE, REPLY, NO_REPLY }
-    private enum Peer { NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO }
+    @Test(timeout = 10000)
+    public void preservesEarlyRejectionWhenPeerClosesBeforeThirdAck() {
+        var error = assertThrows(BandProtocol.InstallRejected.class,
+                () -> exchange(2, false, false, IdleProbe.NONE, false, Peer.REJECT_THIRD));
+        assertTrue(error.getMessage(), error.getMessage().contains("代码 2"));
+        assertTrue(error.getMessage(), error.getMessage().contains("已确认 2/20 片"));
+    }
+
+    private enum Peer { NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO, REJECT_THIRD }
 
     private static BandProtocol.Result exchange(int receiptCode, boolean rejectOnePart, boolean emptyConfirmation,
                                                 IdleProbe idleProbe) throws Exception {
@@ -209,7 +217,7 @@ public class BandProtocolTest {
                 return result;
             } catch (BandProtocol.InstallRejected rejection) {
                 hardware.get(2, TimeUnit.SECONDS);
-                assertTrue(protocol.transferCompleted());
+                assertEquals(peer != Peer.REJECT_THIRD, protocol.transferCompleted());
                 throw rejection;
             }
         } finally {
@@ -315,6 +323,11 @@ public class BandProtocolTest {
             assertTrue(count > 18);
             assertEquals(part, bytes.getShort() & 0xffff);
             if (peer == Peer.CLOSE_AFTER_TWO && part == 3) return;
+            if (peer == Peer.REJECT_THIRD && part == 4) {
+                reply(output, 6, BandMessages.join(hex("08141002"), BandMessages.bytes(22,
+                        BandMessages.bytes(4, BandMessages.number(1, receiptCode)))), toPhone);
+                return;
+            }
             // Three of twenty parts fit at startup. In the next burst the peer closes if the
             // sender reaches part six before processing the acknowledgement for part four.
             if (peer == Peer.SMALL_BUFFER && part == 6 && acknowledgedPercent.get() < 20) return;

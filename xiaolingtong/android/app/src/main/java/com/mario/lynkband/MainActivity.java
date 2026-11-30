@@ -46,7 +46,7 @@ public final class MainActivity extends Activity {
     private Button apkType, rpkType;
     private FrameLayout hostFrame;
     private TextView state, last;
-    private Button bind, authorize, watch, fitnessDevices;
+    private Button bind, authorize, watch;
     private Switch voiceSwitch, voiceConfirm;
     private Button voiceAccess;
     private boolean triedAutoBinding, triedAutoCommunication;
@@ -147,7 +147,6 @@ public final class MainActivity extends Activity {
                             android.net.Uri.fromParts("package", getPackageName(), null)))).show());
         }
         authorize = button("授权 Vela 手环通信", v -> app.link.authorize());
-        fitnessDevices = button("运动健康已连接设备", v -> wearUpdates.showFitnessDevices());
         button("穿戴端更新", v -> wearUpdates.show(app.androidWear()));
         section("米家", true);
         voiceSwitch = new Switch(this);
@@ -660,7 +659,6 @@ public final class MainActivity extends Activity {
         styleType(apkType,apk);
         styleType(rpkType,!apk);
         watch.setVisibility(apk ? View.VISIBLE : View.GONE);
-        fitnessDevices.setVisibility(apk ? View.GONE : View.VISIBLE);
         watch.setText(app.watchName().isEmpty() ? "选择 Watch" : "已配对 · " + app.watchName());
         boolean showBandAuth = !apk && app.usesBand() && app.link.canAuthorize();
         authorize.setVisibility(showBandAuth ? View.VISIBLE : View.GONE);

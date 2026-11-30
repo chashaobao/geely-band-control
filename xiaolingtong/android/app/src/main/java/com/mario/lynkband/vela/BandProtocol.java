@@ -405,10 +405,15 @@ final class BandProtocol implements AutoCloseable {
                         break;
                     } else {
                         BandMessages.Response response = response(frame);
-                        if (receivedDuringTransfer == null && response != null && response.type() == BandMessages.APP
+                        if (response != null && response.type() == BandMessages.APP
                                 && response.action() == BandMessages.INSTALL_RESULT && response.status() >= 0) {
-                            receivedDuringTransfer = response;
                             trace.event("transfer.early_receipt", "status", response.status());
+                            if (response.status() > 0 && firstPart + frames.length - 1 < totalParts) {
+                                throw new InstallRejected(transport + " 发送 RPK 时设备拒绝安装（代码 "
+                                        + response.status() + "），已确认 " + (firstPart + next - 1)
+                                        + "/" + totalParts + " 片。");
+                            }
+                            if (receivedDuringTransfer == null || response.status() > 0) receivedDuringTransfer = response;
                         }
                     }
                 }
