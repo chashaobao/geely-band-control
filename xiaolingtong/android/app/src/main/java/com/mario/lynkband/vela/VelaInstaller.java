@@ -32,7 +32,7 @@ public final class VelaInstaller {
         @Override public String toString() { return label; }
     }
 
-    // Only link setup can change the transport. Never repeat an authentication or install request.
+    // Only initial link setup can fall back to another transport.
     private static class LinkFailure extends IOException {
         LinkFailure(IOException cause) { super(cause.getMessage(), cause); }
     }
@@ -53,7 +53,8 @@ public final class VelaInstaller {
             LinkFailure sppFailure = null;
             if (mode != Mode.BLE && (mode != Mode.AUTO || device.getType() != BluetoothDevice.DEVICE_TYPE_LE)) {
                 try {
-                    return sendClassic(context, device, mode, key, data, versionCode, cancelled, timer, progress);
+                    return sendClassicRecovering(mode, cancelled, progress, selected ->
+                            sendClassic(context, device, selected, key, data, versionCode, cancelled, timer, progress));
                 } catch (LinkFailure e) {
                     if (mode != Mode.AUTO) throw e;
                     sppFailure = e;
@@ -85,6 +86,32 @@ public final class VelaInstaller {
         finally {
             Arrays.fill(key, (byte) 0);
             timer.shutdownNow();
+        }
+    }
+
+    @FunctionalInterface
+    interface ClassicAttempt {
+        boolean send(Mode mode) throws Exception;
+    }
+
+    static boolean sendClassicRecovering(Mode mode, BooleanSupplier cancelled, Progress progress,
+                                         ClassicAttempt attempt) throws Exception {
+        try {
+            return attempt.send(mode);
+        } catch (BandProtocol.PartialTransferClosed first) {
+            check(cancelled);
+            progress.report("传输中断，正在重新连接手表（1/1）", -1);
+            Thread.sleep(1000);
+            check(cancelled);
+            // The previous socket is closed. Reauthenticate and ask the same watch for its retained offset.
+            try {
+                return attempt.send(Mode.SPP_V2);
+            } catch (IOException second) {
+                check(cancelled);
+                InstallFailure failed = new InstallFailure("自动重连后仍未完成：" + second.getMessage(), second);
+                failed.addSuppressed(first);
+                throw failed;
+            }
         }
     }
 

@@ -49,6 +49,10 @@ final class BandProtocol implements AutoCloseable {
         InstallRejected(String message) { super(message); }
     }
 
+    static final class PartialTransferClosed extends InstallFailure {
+        PartialTransferClosed(String message, IOException cause) { super(message, cause); }
+    }
+
     private enum Stage {
         APP_PREPARE("请求安装"), MASS_PREPARE("协商传输"), TRANSFER("发送 RPK"), RECEIPT("等待安装回执");
 
@@ -390,7 +394,7 @@ final class BandProtocol implements AutoCloseable {
                     wire.write(frames[index]);
                 } catch (IOException failure) {
                     trace.event("transfer.write_failed_at", "part", firstPart + index, "seq", (firstSequence + index) & 0xff);
-                    throw transferFailure("写入", firstPart + index, firstPart + next - 1, totalParts, failure, "");
+                    throw transferFailure("写入", firstPart + index, firstPart + next - 1, totalParts, firstPart + index, failure, "");
                 }
             }
             long waitStarted = System.nanoTime();
@@ -428,21 +432,25 @@ final class BandProtocol implements AutoCloseable {
                 long waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStarted);
                 String batch = "本批已写入至第 " + (firstPart + frames.length - 1) + " 片，第 " + (attempt + 1)
                         + " 次发送，已等待 " + waited + " 毫秒。";
-                throw transferFailure("等待设备确认", firstPart + next, firstPart + next - 1, totalParts, failure, batch);
+                throw transferFailure("等待设备确认", firstPart + next, firstPart + next - 1, totalParts, firstPart + frames.length - 1, failure, batch);
             }
         }
         if (next != frames.length) {
-            throw transferFailure("重试后仍未确认", firstPart + next, firstPart + next - 1, totalParts, null, "");
+            throw transferFailure("重试后仍未确认", firstPart + next, firstPart + next - 1, totalParts, firstPart + frames.length - 1, null, "");
         }
         trace.event("transfer.window_acked", "through_part", firstPart + frames.length - 1,
                 "seq", (firstSequence + frames.length - 1) & 0xff);
     }
 
-    private InstallFailure transferFailure(String operation, int part, int acknowledged, int total, IOException cause, String batch) {
+    private InstallFailure transferFailure(String operation, int part, int acknowledged, int total, int lastAttempted, IOException cause, String batch) {
         String detail = transport + " 发送 RPK 失败（已确认 " + acknowledged + "/" + total + " 片）。"
                 + operation + "第 " + part + " 片";
         if (cause instanceof EOFException || (cause != null && "bt socket closed, read return: -1".equals(cause.getMessage()))) {
-            return new InstallFailure(detail + "时连接已关闭。" + batch, cause);
+            String message = detail + "时连接已关闭。" + batch;
+            // The final write may have reached the watch even if its ACK was lost.
+            if ("SPP V2".equals(transport) && lastAttempted < total && receivedDuringTransfer == null)
+                return new PartialTransferClosed(message, cause);
+            return new InstallFailure(message, cause);
         }
         return new InstallFailure(detail + (cause == null ? "。" : "时连接出错。") + batch, cause);
     }

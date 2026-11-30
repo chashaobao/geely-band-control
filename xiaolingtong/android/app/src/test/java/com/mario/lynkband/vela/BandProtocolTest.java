@@ -13,6 +13,8 @@ import org.junit.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.EOFException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.ByteBuffer;
@@ -97,6 +99,46 @@ public class BandProtocolTest {
                 () -> exchange(0, false, false, IdleProbe.NONE, false, Peer.CLOSE_AFTER_TWO));
         assertTrue(failure.getMessage(), failure.getMessage().contains("SPP V2"));
         assertTrue(failure.getMessage(), failure.getMessage().contains("已确认 2/20"));
+    }
+
+    @Test(timeout = 15000)
+    public void oneTapReconnectsAfterFiveAcksAndResumesFromWatchOffset() throws Exception {
+        AtomicInteger sessions = new AtomicInteger();
+        boolean installed = VelaInstaller.sendClassicRecovering(VelaInstaller.Mode.AUTO, () -> false,
+                (stage, percent) -> {}, mode -> {
+                    boolean first = sessions.incrementAndGet() == 1;
+                    assertEquals(first ? VelaInstaller.Mode.AUTO : VelaInstaller.Mode.SPP_V2, mode);
+                    return exchange(0, false, false, IdleProbe.NONE, false,
+                            first ? Peer.CLOSE_AFTER_FIVE : Peer.RETAINED) == BandProtocol.Result.CONFIRMED;
+                });
+        assertTrue(installed);
+        assertEquals(2, sessions.get());
+    }
+
+    @Test(timeout = 10000)
+    public void neverRestartsAfterFinalWriteOrExplicitRejection() {
+        for (Peer peer : new Peer[]{Peer.CLOSE_AFTER_LAST, Peer.REJECT_THIRD}) {
+            AtomicInteger sessions = new AtomicInteger();
+            assertThrows(InstallFailure.class, () -> VelaInstaller.sendClassicRecovering(
+                    VelaInstaller.Mode.SPP_V2, () -> false, (stage, percent) -> {}, mode -> {
+                        sessions.incrementAndGet();
+                        return exchange(1, false, false, IdleProbe.NONE, false, peer) == BandProtocol.Result.CONFIRMED;
+                    }));
+            assertEquals(1, sessions.get());
+        }
+    }
+
+    @Test(timeout = 10000)
+    public void cancellationAndSecondDisconnectEndRecovery() {
+        for (boolean cancelled : new boolean[]{true, false}) {
+            AtomicInteger sessions = new AtomicInteger();
+            assertThrows(IOException.class, () -> VelaInstaller.sendClassicRecovering(
+                    VelaInstaller.Mode.AUTO, () -> cancelled, (stage, percent) -> {}, mode -> {
+                        sessions.incrementAndGet();
+                        throw new BandProtocol.PartialTransferClosed("中途断线", new EOFException());
+                    }));
+            assertEquals(cancelled ? 1 : 2, sessions.get());
+        }
     }
 
     @Test
@@ -200,7 +242,7 @@ public class BandProtocolTest {
                 exchange(0, false, false, IdleProbe.NONE, false, Peer.FULLY_RETAINED));
     }
 
-    private enum Peer { FULLY_RETAINED, RETAINED, NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO, REJECT_THIRD, CLOSE_AFTER_SIXTEEN }
+    private enum Peer { FULLY_RETAINED, RETAINED, NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO, CLOSE_AFTER_FIVE, CLOSE_AFTER_LAST, REJECT_THIRD, CLOSE_AFTER_SIXTEEN }
 
     private static BandProtocol.Result exchange(int receiptCode, boolean rejectOnePart, boolean emptyConfirmation,
                                                 IdleProbe idleProbe) throws Exception {
@@ -359,6 +401,12 @@ public class BandProtocolTest {
             if (peer == Peer.FULLY_RETAINED) assertEquals(1, count);
             else assertTrue(count > 18);
             assertEquals(part, bytes.getShort() & 0xffff);
+            if (peer == Peer.CLOSE_AFTER_FIVE && part == 5) {
+                output.write(BandWire.encode(BandWire.ACK, frame.sequence(), new byte[0]));
+                output.flush();
+            }
+            if (peer == Peer.CLOSE_AFTER_FIVE && part == 6) return;
+            if (peer == Peer.CLOSE_AFTER_LAST && part == count) return;
             if (peer == Peer.CLOSE_AFTER_TWO && part == 3) return;
             if (peer == Peer.CLOSE_AFTER_SIXTEEN && part == 16) return;
             if (peer == Peer.REJECT_THIRD && part == 4) {
