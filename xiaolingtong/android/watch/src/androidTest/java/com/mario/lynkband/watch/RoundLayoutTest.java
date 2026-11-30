@@ -529,6 +529,7 @@ public class RoundLayoutTest {
                 assertNotNull(find(face, "默认领克车图"));
                 int withPhoto = find(face, "按钮").getTop();
                 find(face, "设置").performClick();
+                find(face, "静态主题 · 关").performClick();
                 find(face, "显示车模 · 开").performClick();
                 find(face, "返回车况").performClick();
                 layout();
@@ -540,11 +541,16 @@ public class RoundLayoutTest {
                 face.show(state, true, true);
                 layout();
                 assertNull(find(face, "车模图"));
+                ViewGroup dial = (ViewGroup) face.getChildAt(0);
+                assertTrue(dial.getChildAt(0) instanceof android.widget.ImageView);
+                assertFalse(dial.getChildAt(1) instanceof com.mario.lynkband.ui.AmbientMotion);
                 find(face, "设置").performClick();
+                find(face, "静态主题 · 开").performClick();
                 find(face, "显示车模 · 关").performClick();
                 find(face, "返回车况").performClick();
                 layout();
                 assertNotNull(find(face, "车模图"));
+                assertTrue(((ViewGroup) face.getChildAt(0)).getChildAt(1) instanceof com.mario.lynkband.ui.AmbientMotion);
                 assertEquals(withPhoto, find(face, "按钮").getTop());
                 return null;
             });

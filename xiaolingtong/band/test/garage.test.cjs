@@ -131,6 +131,32 @@ test('car model setting survives restart and suppresses late photo replies and f
   assert.equal(row(reopened, 'carPhoto').children[0].src, '/common/default-vehicle.png')
 })
 
+test('static theme keeps the background and survives reopening independently of the car model', () => {
+  const saved = new Map()
+  const store = {get({key, success}) { success(saved.get(key)) }, set({key, value}) { saved.set(key, value) }}
+  const toggle = s => s.feed().children.find(row => row.type === 'staticThemeSetting').children[0]
+  const s = setup(undefined, false, 12, store)
+  s.reply()
+  const background = s.backdrop().src
+  assert.ok(s.motion())
+  s.page.showSettings()
+  assert.equal(toggle(s).value, '静态主题 · 关')
+  toggle(s).click()
+  s.page.home()
+  assert.equal(s.motion(), undefined)
+  assert.equal(s.backdrop().src, background)
+  const reopened = setup(undefined, false, 12, store)
+  reopened.reply()
+  assert.equal(reopened.motion(), undefined)
+  assert.equal(reopened.page.showCarPhoto, true)
+  reopened.page.showSettings()
+  assert.equal(toggle(reopened).value, '静态主题 · 开')
+  toggle(reopened).click()
+  reopened.page.home()
+  assert.ok(reopened.motion())
+  assert.equal(reopened.backdrop().src, background)
+})
+
 test('standard home assembles a PNG, reuses its cached URI and unmounts stale photos', () => {
   const s = photoSession()
   assert.equal(s.sent[0].bandPhoto, true)
@@ -1194,6 +1220,9 @@ test('a missing cache-restore callback does not block the next theme transfer', 
   restore(JSON.stringify({...offer, key:'a'.repeat(64), slot:0}))
   assert.equal(s.page.themeActive, null)
   s.timers.get(s.page.pollTimer).fn()
+  assert.equal(s.sent.at(-1).type, 'status')
+  s.reply({remoteTheme:offer})
+  s.timers.get(s.page.pollTimer).fn()
   assert.equal(s.sent.at(-1).type, 'themeAsset')
   assert.equal(s.sent.at(-1).key, offer.key)
 })
@@ -1293,9 +1322,10 @@ for (const [width, height, shape, themed] of [
     s.feed().children.find(row => row.type === 'settings').children[0].click()
     assert.ok(s.feed().children.some(row => row.type === 'settingsRefresh'))
     assert.equal(s.feed().children.some(row => row.type === 'scene'), themed)
+    assert.equal(s.feed().children.some(row => row.type === 'staticThemeSetting'), themed)
     assert.equal(s.feed().children.some(row => row.type === 'photoSetting'), themed)
     s.feed().children.find(row => row.type === 'back').children[0].click()
-    assert.equal(reads, themed ? 4 : 0) // Car photo visibility, scene, solar settings and downloaded artwork.
+    assert.equal(reads, themed ? 5 : 0) // Car model, static theme, scene, solar settings and cached artwork.
     assert.equal(image(), themed ? '/common/sky/night.png' : undefined)
     s.reply({data:{battery:'50%', vehicle:'纯电车'}})
     assert.ok(s.feed().children.some(row => row.type === 'batteryOnly'))
@@ -1402,6 +1432,7 @@ test('standard screen stores only a complete verified theme, restores it offline
       chunks++
       s.reply({type:'themeAsset', key:target.key, part:request.part, offset:request.offset,
         length:image.length, chunk:image.subarray(request.offset, end).toString('base64')})
+      if (chunks < count) assert.ok(s.timers.get(s.page.pollTimer).delay <= 16)
       if (target === offer && chunks < count) assert.equal(s.page.remoteBackdrop, '')
     }
     assert.equal(chunks, count)

@@ -30,7 +30,8 @@ public final class WatchActivity extends Activity implements PhoneLink.Listener 
     private final WatchState state = new WatchState();
     private PhoneLink link;
     private WatchThemes themes;
-    private int themeBurst;
+    private static final long THEME_STATUS_INTERVAL_MS = 1500;
+    private long nextThemeStatusAt;
     private WatchUpdate update;
     private WatchFace face;
     private SolarController solar;
@@ -47,7 +48,7 @@ public final class WatchActivity extends Activity implements PhoneLink.Listener 
             () -> {
                 if (!visible || !link.ready() || state.confirming()) return;
                 long now = SystemClock.elapsedRealtime();
-                boolean sendTheme = themeBurst < 4 && themes.ready() && state.canSyncTheme(now);
+                boolean sendTheme = now < nextThemeStatusAt && themes.ready() && state.canSyncTheme(now);
                 send(sendTheme ? ThemeArt.TRANSFER : "status", null);
             };
     private final Runnable expire =
@@ -332,10 +333,9 @@ public final class WatchActivity extends Activity implements PhoneLink.Listener 
             if (statusReply) {
                 face.mergeLandscape(response.optJSONObject("landscapeSync"));
                 themes.acceptOffer(response);
-                themeBurst = 0;
+                nextThemeStatusAt = SystemClock.elapsedRealtime() + THEME_STATUS_INTERVAL_MS;
             } else if (themeReply) {
                 themes.acceptChunk(response);
-                themeBurst++;
             }
             if (firstReply) {
                 firstReply = false;
@@ -390,7 +390,7 @@ public final class WatchActivity extends Activity implements PhoneLink.Listener 
         if (visible && !update.holdsPhoneLink() && link.ready() && !state.confirming()) {
             long now = SystemClock.elapsedRealtime();
             long delay = state.pollDelay(now);
-            if (state.canSyncTheme(now) && themes.ready()) delay = themeBurst < 4 ? 80 : 250;
+            if (state.canSyncTheme(now) && themes.ready()) delay = 0;
             main.postDelayed(poll, delay);
         }
     }

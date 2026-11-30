@@ -73,6 +73,7 @@ final class WatchFace extends FrameLayout {
     private boolean online, paired;
     private boolean controlList;
     private boolean showCarPhoto;
+    private boolean staticTheme;
     boolean showsCarPhoto() { return showCarPhoto; }
     private boolean wasConfirming;
     private long confirmShownAt;
@@ -97,6 +98,7 @@ final class WatchFace extends FrameLayout {
         themeSettings = context.getSharedPreferences("watchTheme", Context.MODE_PRIVATE);
         controlList = themeSettings.getBoolean(CONTROL_LIST_KEY, false);
         showCarPhoto = themeSettings.getBoolean(SHOW_CAR_PHOTO_KEY, true);
+        staticTheme = themeSettings.getBoolean("staticTheme", false);
         themes = new WatchThemes(context);
         motion = new AmbientMotion(context);
         motion.setCenterCrop(true);
@@ -223,7 +225,7 @@ final class WatchFace extends FrameLayout {
                         + "|"
                         + (model.carPhoto != null)
                         + model.photoResolved
-                        + "|" + showCarPhoto
+                        + "|" + showCarPhoto + "|" + staticTheme
                         + model.data
                         + "|"
                         + model.actions
@@ -257,8 +259,10 @@ final class WatchFace extends FrameLayout {
             }
             landscape.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             dial.addView(landscape, new FrameLayout.LayoutParams(-1, -1));
-            motion.setScene(themes.scene(), night);
-            dial.addView(motion, new FrameLayout.LayoutParams(-1, -1));
+            if (!staticTheme) {
+                motion.setScene(themes.scene(), night);
+                dial.addView(motion, new FrameLayout.LayoutParams(-1, -1));
+            }
         }
         createScrollPage();
         if (model.confirming()) {
@@ -645,6 +649,12 @@ final class WatchFace extends FrameLayout {
             showCarPhoto = !showCarPhoto;
             themeSettings.edit().putBoolean(SHOW_CAR_PHOTO_KEY, showCarPhoto).apply();
             homeOffset = 0;
+            drawPage();
+        });
+        y += 102;
+        actionButton("静态主题 · " + (staticTheme ? "开" : "关"), "", false, y, () -> {
+            staticTheme = !staticTheme;
+            themeSettings.edit().putBoolean("staticTheme", staticTheme).apply();
             drawPage();
         });
         y += 102;

@@ -88,6 +88,9 @@
       <list-item class="block buttonRow" type="photoSetting" if="{{ layout.supportsTheme }}">
         <text class="button" style="{{ layout.buttonStyle }}" @click="toggleCarPhoto">{{ showCarPhoto ? '显示车模 · 开' : '显示车模 · 关' }}</text>
       </list-item>
+      <list-item class="block buttonRow" type="staticThemeSetting" if="{{ layout.supportsTheme }}">
+        <text class="button" style="{{ layout.buttonStyle }}" @click="toggleStaticTheme">{{ staticTheme ? '静态主题 · 开' : '静态主题 · 关' }}</text>
+      </list-item>
       <list-item class="block headingRow" type="layoutTitle" if="{{ canChooseLayout }}"><text class="title">车控布局</text></list-item>
       <list-item class="block buttonRow" type="controlGrid" if="{{ canChooseLayout }}">
         <text class="{{ controlList ? 'button' : 'button layoutSelected' }}" style="{{ layout.buttonStyle }}" @click="setControlLayout(false)">{{ controlList ? '网格' : '网格 · 已选' }}</text>
@@ -205,6 +208,8 @@ const photoChunkDelay = 32
 const photoWriteTimeout = 4500
 const photoRetryDelay = 8000
 const scrollCooldown = 350
+const themeChunkDelay = 12
+const themeStatusInterval = 1500
 const themeChunkBytes = 1536
 const maxThemeBytes = 48 * 1024
 const themeRestoreTimeout = 2500
@@ -344,7 +349,7 @@ export default {
     mode: 'home', vehicle: '小领通', status: '正在连接手机', range: '—', unit: 'km',
     condition: '', battery: '—', fuel: '', time: '等候卡片更新', note: '', photoSrc: '', photoFallback:false,
     actions: [], singleRows: [], pairedRows: [], layout: screenLayout({}), question: '', confirmTile: controlTile({}),
-    controlList:false, canChooseLayout:false, showCarPhoto:true, refreshActive:false, versionLabel:'',
+    controlList:false, canChooseLayout:false, showCarPhoto:true, staticTheme:false, refreshActive:false, versionLabel:'',
     backdrop:{}, motionVisible:false, motionScene:'sky', motionImage:'', remoteBackdrop:'',
     sceneLabel:'主题 · 蓝天与星空', themeSyncInfo:'等待手机主题', skyLabel:'昼夜 · 跟随手机', skyMode:'follow',
     solarInfo:'', riseTime:'06:00', setTime:'18:00'
@@ -363,7 +368,7 @@ export default {
     this.themeWriting = false
     this.themeRawFirst = true
     this.themeRetryAt = 0
-    this.themeBurst = 0
+    this.nextThemeStatusAt = 0
     this.userPickedSky = false
     this.theme = 'SKY'
     this.syncedNight = null
@@ -429,6 +434,14 @@ export default {
         if (!this.destroyed && !this.photoSettingPicked && value === 'off') this.setCarPhotoVisible(false)
       }})
     } catch (error) { /* Keep the default when storage is unavailable. */ }
+    try {
+      require('@system.storage').get({key:'garageStaticTheme', success:value => {
+        if (!this.destroyed && !this.staticThemePicked && value === 'on') {
+          this.staticTheme = true
+          this.updateSky()
+        }
+      }})
+    } catch (error) { /* Use the default if storage is unavailable. */ }
     this.loadSkyMode()
     this.restoreRemoteTheme()
     this.restorePhoto()
@@ -513,7 +526,7 @@ export default {
     if (this.remoteBackdrop !== remote) this.remoteBackdrop = remote
     const motion = active && motionScenes.indexOf(scene) >= 0 ? scene : 'sky'
     const motionFile = motion === 'sky' ? 'sky-' + part : motion
-    const motionImage = this.backdropReady ? '/common/motion/' + motionFile + '.png' : ''
+    const motionImage = this.backdropReady && !this.staticTheme ? '/common/motion/' + motionFile + '.png' : ''
     if (this.motionScene !== motionFile) this.motionScene = motionFile
     if (this.motionImage !== motionImage) this.motionImage = motionImage
     this.sceneLabel = '主题 · ' + (active ? active.title : sceneNames.SKY)
@@ -712,7 +725,7 @@ export default {
     if (reply.remoteTheme === undefined && scenes.indexOf(reply.theme) >= 0) this.legacyThemeDisplay = reply.theme
     else if (reply.remoteTheme === null || validTheme(reply.remoteTheme)) this.legacyThemeDisplay = ''
     this.acceptRemoteTheme(reply.remoteTheme)
-    this.themeBurst = 0
+    this.nextThemeStatusAt = Date.now() + themeStatusInterval
     this.phoneSolarInfo = typeof reply.solarInfo === 'string' && reply.solarInfo.length <= 80 ? reply.solarInfo : ''
     this.syncedNight = null
     if (typeof reply.themeNight === 'boolean') this.syncedNight = reply.themeNight
@@ -954,6 +967,15 @@ export default {
   showSettings() {
     if (!this.choice) this.mode = 'settings'
   },
+  toggleStaticTheme() {
+    if (this.mode !== 'settings' || !this.layout.supportsTheme) return
+    this.staticThemePicked = true
+    this.staticTheme = !this.staticTheme
+    this.updateSky()
+    try {
+      require('@system.storage').set({key:'garageStaticTheme', value:this.staticTheme ? 'on' : 'off'})
+    } catch (error) { /* Keep the choice for this session. */ }
+  },
   toggleCarPhoto() {
     if (this.mode !== 'settings' || !this.layout.supportsTheme) return
     this.photoSettingPicked = true
@@ -1058,7 +1080,7 @@ export default {
         connection.onerror = () => { if (this.conn === connection) this.lost('检查手机通信服务') }
       }
       if (!this.pending && !this.choice)
-        this.send(this.themeBurst < 4 && !this.feedBusy() && !this.queuedRefresh && !this.queuedThemeStatus &&
+        this.send(Date.now() < this.nextThemeStatusAt && !this.feedBusy() && !this.queuedRefresh && !this.queuedThemeStatus &&
           this.canReadTheme() ? 'themeAsset' : 'status')
     } catch (error) { this.lost('等待小米运动健康连接') }
   },
@@ -1194,8 +1216,7 @@ export default {
     if (request.type === 'themeAsset') {
       this.clearRequest()
       if (!this.queuedThemeStatus) this.receiveTheme(reply, request)
-      this.themeBurst++
-      if (!this.dispatchQueued()) this.schedule(this.canReadTheme() ? (this.themeBurst < 4 ? 45 : 250) : 5000)
+      if (!this.dispatchQueued()) this.schedule(this.canReadTheme() ? themeChunkDelay : 5000)
       return
     }
     if (reply.type !== undefined) {
@@ -1277,7 +1298,7 @@ export default {
     const now = Date.now()
     const operationDelay = this.operation ? Math.max(0, this.operation.deadline - now) : 500
     this.schedule(this.operation || now < this.fastPollUntil ? Math.min(500, operationDelay) :
-      fastPhoto ? photoChunkDelay : !this.feedBusy() && this.canReadTheme() ? 45 : request.type === 'refresh' ? 1600 : 5000)
+      fastPhoto ? photoChunkDelay : !this.feedBusy() && this.canReadTheme() ? themeChunkDelay : request.type === 'refresh' ? 1600 : 5000)
   },
   canControl(item) {
     return this.controlsAllowed && !this.operation && !this.requiresStatus && actionable(item)
