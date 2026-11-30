@@ -29,8 +29,10 @@ import javax.crypto.spec.SecretKeySpec;
 /** Authenticated Vela V2 quick-app transfer, adapted from minstall (MIT). */
 final class BandProtocol implements AutoCloseable {
     static final String APP_PACKAGE = "com.mario.lynkband.phone";
+    // Advertise the same SPP window that we use when waiting for transfer ACKs.
+    private static final int SPP_MASS_BATCH = 2;
     private static final byte[] START_SESSION = {
-            1, 1, 3, 0, 1, 0, 0, 2, 2, 0, 0, (byte) 0xfc, 3, 2, 0, 32, 0, 4, 2, 0, 16, 39
+            1, 1, 3, 0, 1, 0, 0, 2, 2, 0, 0, (byte) 0xfc, 3, 2, 0, SPP_MASS_BATCH, 0, 4, 2, 0, 16, 39
     };
     private static final int PROTOBUF = 1;
     private static final int PLAIN = 1;
@@ -38,8 +40,6 @@ final class BandProtocol implements AutoCloseable {
     private static final int TRANSFER_HEADER = 6;
     private static final int DEFAULT_SLICE = 4096;
     private static final int PACKETS_PER_WINDOW = 18;
-    // Some SPP peers advertise three slots but drop the link on sustained three-part MASS writes.
-    private static final int SPP_MASS_BATCH = 2;
     private static final int TRANSFER_ATTEMPTS = 3;
     private static final int IDLE_REPLY_MS = 650;
 
@@ -212,7 +212,6 @@ final class BandProtocol implements AutoCloseable {
                         && frame.payload()[0] == 2 ? frame.payload() : null);
         window = Math.min(transferWindow(start), request[15] & 255);
         transport = blePayload > 0 ? "BLE V2" : "SPP V2";
-        if (blePayload == 0) window = Math.min(window, SPP_MASS_BATCH);
         trace.event("auth.session_reply", "window", window);
 
     }

@@ -237,7 +237,7 @@ public class BandProtocolTest {
         }
         BandWire.Frame start = BandWire.decode(input);
         assertEquals(BandWire.SESSION, start.type());
-        assertArrayEquals(hex(ble ? "0101030001000002020000fc03020008000402002823" : "0101030001000002020000fc03020020000402001027"), start.payload());
+        assertArrayEquals(hex(ble ? "0101030001000002020000fc03020008000402002823" : "0101030001000002020000fc03020002000402001027"), start.payload());
         byte[] startReply = rejectOnePart ? hex("020302000400") : new byte[]{2};
         if (peer != Peer.NORMAL) startReply = hex("020302000300");
         output.write(BandWire.encode(BandWire.SESSION, 0, startReply));
