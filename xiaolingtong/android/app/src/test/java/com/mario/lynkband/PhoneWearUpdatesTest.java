@@ -28,6 +28,17 @@ public class PhoneWearUpdatesTest {
     private static final String SHA = "a".repeat(64);
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
+    @Test public void velaTransferFailureKeepsCounterAndFiltersPrivatePaths() {
+        String stage = "正在发送 RPK";
+        String detail = "SPP 发送 RPK 失败（已确认 2/20 片）。写入第 3 片时连接已关闭。";
+        assertEquals(detail, PhoneWearUpdates.failureDetail(detail, stage));
+        String fallback = PhoneWearUpdates.failureDetail(null, stage);
+        assertTrue(fallback.contains(stage));
+        assertEquals(fallback, PhoneWearUpdates.failureDetail(detail + " /private/cache", stage));
+        assertEquals(fallback, PhoneWearUpdates.failureDetail("https://example.com/token", stage));
+        assertFalse(PhoneWearUpdates.failureDetail(null, null).contains(stage));
+    }
+
     @Test public void cnbIndexRequiresAllFourSignedPackageEntriesWithChecksums() throws Exception {
         String index = """
                 {"schema":1,"releases":[{"tag":"%s","assets":[

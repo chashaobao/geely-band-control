@@ -718,6 +718,7 @@ final class PhoneWearUpdates {
     private <T> void run(String title, String status, Work<T> work, Consumer<T> success) {
         if (!resumed || operation != null) return;
         Operation op = new Operation();
+        if ("Vela 蓝牙安装".equals(title)) op.velaStage = status;
         operation = op;
         AlertDialog progress = display(new AlertDialog.Builder(activity).setTitle(title)
                 .setMessage(status).setNegativeButton("取消", (d, w) -> cancel()).setOnCancelListener(d -> cancel()));
@@ -735,16 +736,24 @@ final class PhoneWearUpdates {
             } catch (IOException | RuntimeException error) {
                 activity.runOnUiThread(() -> {
                     if (complete(op)) {
-                        String detail = error.getMessage();
-                        // Network and document exceptions can contain private or temporary URLs.
-                        if (detail == null || !detail.matches("[\u3400-\u9fffA-Za-z0-9 .，。！？、：「」（）()…→+_-]{1,240}")) {
-                            detail = "未能完成操作。请检查网络、安装包或保存位置后重试。";
-                        }
-                        message(title + "未完成", detail);
+                        message(title + "未完成", failureDetail(error.getMessage(), op.velaStage));
                     }
                 });
             }
         });
+    }
+
+    static String failureDetail(String detail, String velaStage) {
+        // Check the generated transfer counter separately so paths and URLs stay filtered.
+        if (detail != null && detail.length() <= 240) {
+            String checked = velaStage == null ? detail
+                    : detail.replaceAll("已确认 ([0-9]{1,9})/([0-9]{1,9}) 片", "已确认 $1 共 $2 片");
+            if (checked.matches("[\u3400-\u9fffA-Za-z0-9 .，。！？、：「」（）()…→+_-]+")) {
+                return detail;
+            }
+        }
+        if (velaStage != null) return "最后执行的步骤：" + velaStage + "。没有可显示的详细错误。";
+        return "未能完成操作。请检查网络、安装包或保存位置后重试。";
     }
 
     private boolean complete(Operation current) {
@@ -763,6 +772,7 @@ final class PhoneWearUpdates {
 
     private final class Operation {
         private final AtomicBoolean cancelled = new AtomicBoolean();
+        private volatile String velaStage;
         private long lastProgress = -1_000;
 
         void check() throws IOException {
@@ -770,6 +780,7 @@ final class PhoneWearUpdates {
         }
 
         void progress(String stage, long bytes, long total) {
+            if (velaStage != null) velaStage = stage;
             long now = SystemClock.elapsedRealtime();
             if (bytes != 0 && bytes != total && now - lastProgress < 250) return;
             lastProgress = now;
