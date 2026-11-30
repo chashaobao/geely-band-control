@@ -77,11 +77,11 @@ final class BandProtocol implements AutoCloseable {
 
     boolean targetAlreadyPresent() { return targetAlreadyPresent; }
 
-    boolean queryTargetVersion(int version) throws Exception {
+    int queryInstalledVersion() throws Exception {
         wire.collectReplies(true);
         try {
             BandMessages.InstalledApp app = readInstalledApp(5, "手表未返回安装后的版本。");
-            return app.present() && app.versionCode() == version;
+            return app.present() ? app.versionCode() : -1;
         } finally {
             wire.collectReplies(false);
         }
@@ -104,6 +104,10 @@ final class BandProtocol implements AutoCloseable {
     }
 
     Result install(byte[] rpk, int candidateVersion, Progress progress) throws Exception {
+        return install(rpk, candidateVersion, progress, false);
+    }
+
+    Result install(byte[] rpk, int candidateVersion, Progress progress, boolean upgradeOnly) throws Exception {
         transferCompleted = false;
         trace.event("install.begin", "bytes", rpk.length, "authenticated", authenticated,
                 "wire_open", wire.isOpen(), "ms_since_auth", timeSinceAuth());
@@ -118,6 +122,10 @@ final class BandProtocol implements AutoCloseable {
             BandMessages.InstalledApp current = readInstalledApp(8, "设备未返回已安装版本，请改用保存 RPK。");
             checkVersion(current, candidateVersion);
             targetAlreadyPresent = current.present() && current.versionCode() == candidateVersion;
+            if (upgradeOnly) {
+                if (targetAlreadyPresent) return Result.CONFIRMED;
+                if (!current.present()) throw new InstallFailure("手表没有报告原来的应用版本，已停止自动补装。");
+            }
             progress.report("正在请求设备安装 RPK", -1);
             sendEncrypted(BandMessages.prepareApp(BandProtocol.APP_PACKAGE, rpk.length));
             BandMessages.Response app = awaitResponse(BandMessages.APP, BandMessages.PREPARE_APP, 30,

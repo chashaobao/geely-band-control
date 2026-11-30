@@ -494,6 +494,7 @@ final class PhoneWearUpdates {
                     case CONFIRMED -> message("Vela 安装已确认", "已确认手表安装了小领通 " + version + "。");
                     case ALREADY_AT_TARGET -> message("手表已是目标版本", "手表已报告版本 " + version
                             + "。安装前也是此版本，本次覆盖是否完成仍待确认。");
+                    case STILL_OLDER -> message("升级未完成", "手表仍报告旧版本，本次尚未升到 " + version + "。");
                     case UNCONFIRMED -> message("安装结果待核实", "未能确认本次安装结果，请在手表小领通设置里查看是否已是 " + version + "。");
                 }
             });

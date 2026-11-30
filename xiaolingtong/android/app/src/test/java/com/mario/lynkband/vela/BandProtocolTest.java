@@ -36,6 +36,53 @@ import javax.crypto.spec.SecretKeySpec;
 public class BandProtocolTest {
     private static final byte[] TEST_KEY = hex("00112233445566778899aabbccddeeff");
 
+    @Test(timeout = 10000)
+    public void olderVersionRetriesOnceAndVerifiesAgainWhenRepairReceiptIsLost() throws Exception {
+        AtomicInteger queries = new AtomicInteger();
+        AtomicInteger repairs = new AtomicInteger();
+        assertEquals(VelaInstaller.Outcome.CONFIRMED, VelaInstaller.finishPending(false, () -> false,
+                (stage, percent) -> {}, () -> {
+                    return queries.incrementAndGet() > 1;
+                }, () -> {
+                    repairs.incrementAndGet();
+                    throw new VelaInstaller.CheckInstalledVersion(false);
+                }));
+        assertEquals(1, repairs.get());
+        assertEquals(2, queries.get());
+    }
+
+    @Test(timeout = 10000)
+    public void oneTapRepairsVerifiedOlderWatchUsingTheRpkInstallProtocol() throws Exception {
+        assertEquals(VelaInstaller.Outcome.CONFIRMED, VelaInstaller.finishPending(false, () -> false,
+                (stage, percent) -> {}, () -> false, () ->
+                        exchange(0, false, false, IdleProbe.NONE, false, Peer.REPAIR_FROM_OLDER)
+                                == BandProtocol.Result.CONFIRMED));
+    }
+
+    @Test(timeout = 10000)
+    public void lateUpgradeBeforeRepairSkipsTheSecondPackageTransfer() throws Exception {
+        assertEquals(BandProtocol.Result.CONFIRMED,
+                exchange(0, false, false, IdleProbe.NONE, false, Peer.REPAIR_ALREADY_COMPLETED));
+    }
+
+    @Test(timeout = 10000)
+    public void persistentOldVersionStopsAfterOneRepair() throws Exception {
+        AtomicInteger repairs = new AtomicInteger();
+        assertEquals(VelaInstaller.Outcome.STILL_OLDER, VelaInstaller.finishPending(false, () -> false,
+                (stage, percent) -> {}, () -> false,
+                () -> { repairs.incrementAndGet(); return false; }));
+        assertEquals(1, repairs.get());
+    }
+
+    @Test(timeout = 10000)
+    public void unreadableOrAlreadyInstalledVersionDoesNotTriggerAnotherWrite() throws Exception {
+        java.util.concurrent.Callable<Boolean> noWrite = () -> { throw new AssertionError("unexpected repair"); };
+        assertEquals(VelaInstaller.Outcome.UNCONFIRMED, VelaInstaller.finishPending(false, () -> false,
+                (stage, percent) -> {}, () -> { throw new IOException("offline"); }, noWrite));
+        assertEquals(VelaInstaller.Outcome.ALREADY_AT_TARGET, VelaInstaller.finishPending(true, () -> false,
+                (stage, percent) -> {}, () -> true, noWrite));
+    }
+
     @Test public void acceptsFirstInstallAndUpdatesButRejectsDowngradeAndUnknownVersion() throws Exception {
         BandProtocol.checkVersion(new BandMessages.InstalledApp(false, -1), 49);
         BandProtocol.checkVersion(new BandMessages.InstalledApp(true, 48), 49);
@@ -253,7 +300,7 @@ public class BandProtocolTest {
                 exchange(0, false, false, IdleProbe.NONE, false, Peer.FULLY_RETAINED));
     }
 
-    private enum Peer { VERSION_QUERY_ONLY, FULLY_RETAINED, RETAINED, NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO, CLOSE_AFTER_FIVE, CLOSE_AFTER_LAST, REJECT_THIRD, CLOSE_AFTER_SIXTEEN }
+    private enum Peer { REPAIR_FROM_OLDER, REPAIR_ALREADY_COMPLETED, VERSION_QUERY_ONLY, FULLY_RETAINED, RETAINED, NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO, CLOSE_AFTER_FIVE, CLOSE_AFTER_LAST, REJECT_THIRD, CLOSE_AFTER_SIXTEEN }
 
     private static BandProtocol.Result exchange(int receiptCode, boolean rejectOnePart, boolean emptyConfirmation,
                                                 IdleProbe idleProbe) throws Exception {
@@ -297,13 +344,13 @@ public class BandProtocolTest {
             }
             try {
                 if (peer == Peer.VERSION_QUERY_ONLY) {
-                    boolean matches = protocol.queryTargetVersion(49);
+                    boolean matches = protocol.queryInstalledVersion() == 49;
                     hardware.get(2, TimeUnit.SECONDS);
                     return matches ? BandProtocol.Result.CONFIRMED : BandProtocol.Result.SENT;
                 }
                 BandProtocol.Result result = protocol.install(rpkFixture, 49, (stage, percent) -> {
                     if (percent > 0) acknowledgedPercent.set(percent);
-                });
+                }, peer == Peer.REPAIR_ALREADY_COMPLETED || peer == Peer.REPAIR_FROM_OLDER);
                 hardware.get(2, TimeUnit.SECONDS);
                 return result;
             } catch (BandProtocol.InstallRejected rejection) {
@@ -375,10 +422,10 @@ public class BandProtocolTest {
         }
         assertArrayEquals(BandMessages.requestInstalledApps(), decrypted(nextData(input), toBand));
         byte[] installed = BandMessages.join(BandMessages.bytes(1,
-                BandProtocol.APP_PACKAGE.getBytes(StandardCharsets.UTF_8)), BandMessages.number(3, 49));
+                BandProtocol.APP_PACKAGE.getBytes(StandardCharsets.UTF_8)), BandMessages.number(3, peer == Peer.REPAIR_FROM_OLDER ? 48 : 49));
         reply(output, 42, BandMessages.join(hex("08141000"),
                 BandMessages.bytes(22, BandMessages.bytes(1, BandMessages.bytes(1, installed)))), toPhone);
-        if (peer == Peer.VERSION_QUERY_ONLY) {
+        if (peer == Peer.VERSION_QUERY_ONLY || peer == Peer.REPAIR_ALREADY_COMPLETED) {
             BandWire.Frame ack = BandWire.decode(input);
             assertEquals(BandWire.ACK, ack.type());
             assertEquals(42, ack.sequence());
