@@ -43,8 +43,21 @@ public final class VelaInstaller {
         UnidentifiedSerial(IOException cause) { super(cause); }
     }
 
+    public enum Outcome {
+        CONFIRMED, ALREADY_AT_TARGET, UNCONFIRMED;
+
+        static Outcome receipt(boolean confirmed) {
+            return confirmed ? CONFIRMED : UNCONFIRMED;
+        }
+
+        static Outcome readback(boolean matches, boolean alreadyAtTarget) {
+            if (!matches) return UNCONFIRMED;
+            return alreadyAtTarget ? ALREADY_AT_TARGET : CONFIRMED;
+        }
+    }
+
     @SuppressLint("MissingPermission")
-    public static boolean send(Context context, BluetoothDevice device, Mode mode, byte[] key, File rpk, int versionCode,
+    public static Outcome send(Context context, BluetoothDevice device, Mode mode, byte[] key, File rpk, int versionCode,
                                BooleanSupplier cancelled, Progress progress) throws IOException {
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         try {
@@ -53,8 +66,23 @@ public final class VelaInstaller {
             LinkFailure sppFailure = null;
             if (mode != Mode.BLE && (mode != Mode.AUTO || device.getType() != BluetoothDevice.DEVICE_TYPE_LE)) {
                 try {
-                    return sendClassicRecovering(mode, cancelled, progress, selected ->
-                            sendClassic(context, device, selected, key, data, versionCode, cancelled, timer, progress));
+                    return Outcome.receipt(sendClassicRecovering(mode, cancelled, progress, selected ->
+                            sendClassic(context, device, selected, key, data, versionCode, cancelled, timer, progress)));
+                } catch (CheckInstalledVersion pending) {
+                    check(cancelled);
+                    progress.report("正在重新连接并核对手表上的安装版本", -1);
+                    Thread.sleep(1500);
+                    check(cancelled);
+                    try {
+                        boolean matches = sendClassic(context, device, Mode.SPP_V2, key, null, versionCode,
+                                cancelled, timer, progress);
+                        check(cancelled);
+                        // An unchanged version cannot prove that a same-version overwrite succeeded.
+                        return Outcome.readback(matches, pending.targetAlreadyPresent);
+                    } catch (IOException unavailable) {
+                        check(cancelled);
+                        return Outcome.UNCONFIRMED;
+                    }
                 } catch (LinkFailure e) {
                     if (mode != Mode.AUTO) throw e;
                     sppFailure = e;
@@ -69,12 +97,12 @@ public final class VelaInstaller {
                     check(cancelled);
                     throw new LinkFailure(e);
                 }
-                return sendV2(ble.input, ble.output, ble.payloadSize(), key, data, versionCode, cancelled, progress);
+                return Outcome.receipt(sendV2(ble.input, ble.output, ble.payloadSize(), key, data, versionCode, cancelled, progress));
             } catch (LinkFailure bleFailure) {
                 check(cancelled);
                 if (sppFailure instanceof UnidentifiedSerial) {
                     progress.report("未识别到 V2，正在重新连接 SPP V1", -1);
-                    return sendClassic(context, device, Mode.SPP_V1, key, data, versionCode, cancelled, timer, progress);
+                    return Outcome.receipt(sendClassic(context, device, Mode.SPP_V1, key, data, versionCode, cancelled, timer, progress));
                 }
                 if (sppFailure == null) throw bleFailure;
                 throw new IOException("经典蓝牙：" + sppFailure.getMessage() + " BLE：" + bleFailure.getMessage(), bleFailure);
@@ -87,6 +115,11 @@ public final class VelaInstaller {
             Arrays.fill(key, (byte) 0);
             timer.shutdownNow();
         }
+    }
+
+    static final class CheckInstalledVersion extends IOException {
+        final boolean targetAlreadyPresent;
+        CheckInstalledVersion(boolean targetAlreadyPresent) { this.targetAlreadyPresent = targetAlreadyPresent; }
     }
 
     @FunctionalInterface
@@ -106,6 +139,8 @@ public final class VelaInstaller {
             // The previous socket is closed. Reauthenticate and ask the same watch for its retained offset.
             try {
                 return attempt.send(Mode.SPP_V2);
+            } catch (CheckInstalledVersion pending) {
+                throw pending;
             } catch (IOException second) {
                 check(cancelled);
                 InstallFailure failed = new InstallFailure("自动重连后仍未完成：" + second.getMessage(), second);
@@ -163,8 +198,21 @@ public final class VelaInstaller {
             progress.report("正在认证 " + link + " V2 设备", -1);
             protocol.authenticateSession(key, Build.VERSION.SDK_INT, Build.MODEL);
             check(cancelled);
+            if (data == null) {
+                // A verification session only reads the app list, even if installation is still settling.
+                if (protocol.queryTargetVersion(version)) return true;
+                Thread.sleep(1500);
+                check(cancelled);
+                return protocol.queryTargetVersion(version);
+            }
             progress.authenticated();
-            return protocol.install(data, version, progress::report) == BandProtocol.Result.CONFIRMED;
+            try {
+                if (protocol.install(data, version, progress::report) == BandProtocol.Result.CONFIRMED) return true;
+                if (blePayload > 0) return false;
+            } catch (BandProtocol.FinalAckMissing ambiguous) {
+                if (blePayload > 0) throw ambiguous;
+            }
+            throw new CheckInstalledVersion(protocol.targetAlreadyPresent());
         }
     }
 

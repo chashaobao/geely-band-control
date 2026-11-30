@@ -73,6 +73,23 @@ final class BandProtocol implements AutoCloseable {
     private String transport = "SPP V2";
     private boolean authenticated;
     private boolean transferCompleted;
+    private boolean targetAlreadyPresent;
+
+    boolean targetAlreadyPresent() { return targetAlreadyPresent; }
+
+    boolean queryTargetVersion(int version) throws Exception {
+        wire.collectReplies(true);
+        try {
+            BandMessages.InstalledApp app = readInstalledApp(5, "手表未返回安装后的版本。");
+            return app.present() && app.versionCode() == version;
+        } finally {
+            wire.collectReplies(false);
+        }
+    }
+
+    static final class FinalAckMissing extends InstallFailure {
+        FinalAckMissing(String message, IOException cause) { super(message, cause); }
+    }
     private long authenticatedAt;
     private byte[] toBandKey;
     private byte[] fromBandKey;
@@ -98,12 +115,9 @@ final class BandProtocol implements AutoCloseable {
         Stage stage = Stage.APP_PREPARE;
         try {
             progress.report("正在核对设备上的小领通版本", -1);
-            sendEncrypted(BandMessages.requestInstalledApps());
-            BandMessages.InstalledApp current = await(8, "设备未返回已安装版本，请改用保存 RPK。", frame -> {
-                byte[] body = protobufBody(frame, true);
-                return body == null ? null : BandMessages.installedApp(body, APP_PACKAGE);
-            });
+            BandMessages.InstalledApp current = readInstalledApp(8, "设备未返回已安装版本，请改用保存 RPK。");
             checkVersion(current, candidateVersion);
+            targetAlreadyPresent = current.present() && current.versionCode() == candidateVersion;
             progress.report("正在请求设备安装 RPK", -1);
             sendEncrypted(BandMessages.prepareApp(BandProtocol.APP_PACKAGE, rpk.length));
             BandMessages.Response app = awaitResponse(BandMessages.APP, BandMessages.PREPARE_APP, 30,
@@ -132,7 +146,7 @@ final class BandProtocol implements AutoCloseable {
                 result = awaitResponse(BandMessages.APP, BandMessages.INSTALL_RESULT, 15,
                         "等待手环安装结果超时");
             } catch (IOException noReceipt) {
-                if (noReceipt instanceof SessionRestarted) throw noReceipt;
+                if (noReceipt instanceof SessionRestarted && !"SPP V2".equals(transport)) throw noReceipt;
                 trace.failure("install.receipt_missing", noReceipt);
                 return Result.SENT;
             }
@@ -164,16 +178,20 @@ final class BandProtocol implements AutoCloseable {
         return transferCompleted;
     }
 
+    private BandMessages.InstalledApp readInstalledApp(int seconds, String timeout) throws Exception {
+        sendEncrypted(BandMessages.requestInstalledApps());
+        return await(seconds, timeout, frame -> {
+            byte[] body = protobufBody(frame, true);
+            return body == null ? null : BandMessages.installedApp(body, APP_PACKAGE);
+        });
+    }
+
     private InstallRejected rejectedInstall(int code) throws InterruptedException {
         String result = code == 2 ? "RPK 已传完，手环报告校验失败（代码 2）。"
                 : "RPK 已传完，手环报告安装失败（代码 " + code + "）。";
         try {
             trace.event("install.readback_requested");
-            sendEncrypted(BandMessages.requestInstalledApps());
-            BandMessages.InstalledApp installed = await(2, "设备未返回应用列表", frame -> {
-                byte[] body = protobufBody(frame, true);
-                return body == null ? null : BandMessages.installedApp(body, BandProtocol.APP_PACKAGE);
-            });
+            BandMessages.InstalledApp installed = readInstalledApp(2, "设备未返回应用列表");
             trace.event("install.readback", "present", installed.present(), "version_code", installed.versionCode());
             if (installed.present() && installed.versionCode() >= 0) {
                 result += "\n手环应用列表中的小领通版本号为 " + installed.versionCode() + "。";
@@ -385,6 +403,7 @@ final class BandProtocol implements AutoCloseable {
 
     private void sendWindow(byte[][] frames, int firstSequence, int firstPart, int totalParts) throws Exception {
         int next = 0;
+        boolean finalSppWindow = "SPP V2".equals(transport) && firstPart + frames.length - 1 == totalParts;
         for (int attempt = 0; attempt < TRANSFER_ATTEMPTS && next < frames.length; attempt++) {
             trace.event("transfer.window_send", "part", firstPart + next, "seq", (firstSequence + next) & 0xff,
                     "frames", frames.length - next, "attempt", attempt + 1);
@@ -424,11 +443,20 @@ final class BandProtocol implements AutoCloseable {
                     }
                 }
             } catch (SocketTimeoutException noAckYet) {
+                if (finalSppWindow) {
+                    if (receivedDuringTransfer != null) return;
+                    throw new FinalAckMissing("末片已写出，等待手表确认超时。", noAckYet);
+                }
                 trace.event("transfer.ack_timeout", "part", firstPart + next, "attempt", attempt + 1);
                 // Retransmit only the outstanding suffix, with the original sequence numbers.
-            } catch (InstallFailure | SessionRestarted specific) {
+            } catch (InstallFailure specific) {
                 throw specific;
             } catch (IOException failure) {
+                if (finalSppWindow) {
+                    if (receivedDuringTransfer != null) return;
+                    throw new FinalAckMissing("末片已写出，未收到手表确认。", failure);
+                }
+                if (failure instanceof SessionRestarted restarted) throw restarted;
                 long waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStarted);
                 String batch = "本批已写入至第 " + (firstPart + frames.length - 1) + " 片，第 " + (attempt + 1)
                         + " 次发送，已等待 " + waited + " 毫秒。";

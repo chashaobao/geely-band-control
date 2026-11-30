@@ -116,6 +116,17 @@ public class BandProtocolTest {
     }
 
     @Test(timeout = 10000)
+    public void lastAckLossCanBeCheckedWithAnAppListOnlySession() throws Exception {
+        assertThrows(BandProtocol.FinalAckMissing.class, () ->
+                exchange(0, false, false, IdleProbe.NONE, false, Peer.CLOSE_AFTER_LAST));
+        assertEquals(BandProtocol.Result.CONFIRMED,
+                exchange(0, false, false, IdleProbe.NONE, false, Peer.VERSION_QUERY_ONLY));
+        assertEquals(VelaInstaller.Outcome.CONFIRMED, VelaInstaller.Outcome.readback(true, false));
+        assertEquals(VelaInstaller.Outcome.ALREADY_AT_TARGET, VelaInstaller.Outcome.readback(true, true));
+        assertEquals(VelaInstaller.Outcome.UNCONFIRMED, VelaInstaller.Outcome.readback(false, false));
+    }
+
+    @Test(timeout = 10000)
     public void neverRestartsAfterFinalWriteOrExplicitRejection() {
         for (Peer peer : new Peer[]{Peer.CLOSE_AFTER_LAST, Peer.REJECT_THIRD}) {
             AtomicInteger sessions = new AtomicInteger();
@@ -242,7 +253,7 @@ public class BandProtocolTest {
                 exchange(0, false, false, IdleProbe.NONE, false, Peer.FULLY_RETAINED));
     }
 
-    private enum Peer { FULLY_RETAINED, RETAINED, NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO, CLOSE_AFTER_FIVE, CLOSE_AFTER_LAST, REJECT_THIRD, CLOSE_AFTER_SIXTEEN }
+    private enum Peer { VERSION_QUERY_ONLY, FULLY_RETAINED, RETAINED, NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO, CLOSE_AFTER_FIVE, CLOSE_AFTER_LAST, REJECT_THIRD, CLOSE_AFTER_SIXTEEN }
 
     private static BandProtocol.Result exchange(int receiptCode, boolean rejectOnePart, boolean emptyConfirmation,
                                                 IdleProbe idleProbe) throws Exception {
@@ -285,6 +296,11 @@ public class BandProtocolTest {
                 assertEquals(idleProbe == IdleProbe.REPLY, protocol.keepSessionAlive());
             }
             try {
+                if (peer == Peer.VERSION_QUERY_ONLY) {
+                    boolean matches = protocol.queryTargetVersion(49);
+                    hardware.get(2, TimeUnit.SECONDS);
+                    return matches ? BandProtocol.Result.CONFIRMED : BandProtocol.Result.SENT;
+                }
                 BandProtocol.Result result = protocol.install(rpkFixture, 49, (stage, percent) -> {
                     if (percent > 0) acknowledgedPercent.set(percent);
                 });
@@ -362,6 +378,12 @@ public class BandProtocolTest {
                 BandProtocol.APP_PACKAGE.getBytes(StandardCharsets.UTF_8)), BandMessages.number(3, 49));
         reply(output, 42, BandMessages.join(hex("08141000"),
                 BandMessages.bytes(22, BandMessages.bytes(1, BandMessages.bytes(1, installed)))), toPhone);
+        if (peer == Peer.VERSION_QUERY_ONLY) {
+            BandWire.Frame ack = BandWire.decode(input);
+            assertEquals(BandWire.ACK, ack.type());
+            assertEquals(42, ack.sequence());
+            return;
+        }
         assertArrayEquals(BandMessages.prepareApp(BandProtocol.APP_PACKAGE, rpk.length),
                 decrypted(nextData(input), toBand));
         reply(output, 4, hex(rejectOnePart ? "08141001b201061a0408001060" : "08141001b201041a020800"), toPhone);
