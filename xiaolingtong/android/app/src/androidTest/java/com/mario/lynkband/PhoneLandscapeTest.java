@@ -38,7 +38,7 @@ public class PhoneLandscapeTest {
     private final Context target = device.getTargetContext();
     private final SharedPreferences prefs = PhoneLandscape.preferences(target);
 
-    @Test public void launcherRendersAllLandscapePairs() throws Exception {
+    @Test public void launcherKeepsSelectedArtworkFixedInDayAndNight() throws Exception {
         Map<String, ?> original = prefs.getAll();
         try {
             for (PhoneLandscape scene : PhoneLandscape.values()) {
@@ -82,13 +82,29 @@ public class PhoneLandscapeTest {
                 assertTrue(hero.getGlobalVisibleRect(visible));
                 assertEquals(hero.getHeight(), visible.height());
                 assertTrue(hero.getWidth() > 0 && hero.getHeight() > 0);
-                Bitmap expected = ((BitmapDrawable) activity.getDrawable(scene.image(night))).getBitmap();
+                // A legacy selection may already have recovered its downloaded artwork.
+                Bitmap expected = ((WristApp) activity.getApplication()).themes.preview(night);
+                if (expected == null)
+                    expected = ((BitmapDrawable) activity.getDrawable(PhoneLandscape.SKY.image(night))).getBitmap();
                 assertTrue(((BitmapDrawable) hero.getDrawable()).getBitmap().sameAs(expected));
                 View screen = activity.findViewById(android.R.id.content);
                 android.widget.ScrollView scroll = activity.findViewById(R.id.phone_scroll);
                 assertEquals(screen.getWidth(), hero.getWidth());
-                assertEquals(Math.round(screen.getHeight() * 2f / 3f), hero.getHeight());
+                assertEquals(screen.getHeight(), hero.getHeight());
                 assertEquals(ImageView.ScaleType.CENTER_CROP, hero.getScaleType());
+                android.view.ViewGroup page = (android.view.ViewGroup) scroll.getChildAt(0);
+                int panels = 0;
+                for (int i = 0; i < page.getChildCount(); i++) {
+                    if (!(page.getChildAt(i) instanceof GlassPanel panel)) continue;
+                    Bitmap pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+                    android.graphics.Canvas sample = new android.graphics.Canvas(pixel);
+                    sample.translate(-panel.getWidth() / 2f, -panel.getHeight() / 2f);
+                    panel.onDraw(sample);
+                    assertEquals("The glass center must reveal the live wallpaper", 0, pixel.getPixel(0, 0));
+                    pixel.recycle();
+                    panels++;
+                }
+                assertTrue(panels > 0);
                 int[] before = new int[2], after = new int[2];
                 hero.getLocationInWindow(before);
                 scroll.scrollTo(0, scroll.getHeight());
@@ -106,9 +122,6 @@ public class PhoneLandscapeTest {
             device.runOnMainSync(snapshot);
             Bitmap image = snapshot.get();
             assertEquals(PixelCopy.SUCCESS, copied.get(10, TimeUnit.SECONDS).intValue());
-            // Sample the gutter outside the scrolling cards, well below the fade.
-            assertEquals(scene.baseColor(night), image.getPixel(2, image.getHeight() * 4 / 5));
-            assertEquals(scene.baseColor(night), image.getPixel(2, image.getHeight() * 9 / 10));
             File directory = target.getExternalFilesDir("phone-theme");
             assertNotNull(directory);
             String name = "phone-" + scene.name().toLowerCase(Locale.ROOT) + (night ? "-night.png" : "-day.png");

@@ -39,7 +39,7 @@
       <list-item type="condition" class="block conditionRow" if="{{ condition }}">
         <text class="caption" style="{{ layout.captionStyle }}">{{ condition }}</text>
       </list-item>
-      <list-item type="carPhoto" class="photoRow" style="{{ layout.photoRowStyle }}" if="{{ layout.supportsTheme && (photoSrc || photoFallback) }}">
+      <list-item type="carPhoto" class="photoRow" style="{{ layout.photoRowStyle }}" if="{{ layout.supportsTheme && showCarPhoto && (photoSrc || photoFallback) }}">
         <image if="{{ !!photoSrc }}" class="carPhoto" src="{{ photoSrc }}" alt="blank" @error="photoImageError"></image>
         <image if="{{ !photoSrc }}" class="carPhoto" src="/common/default-vehicle.png" alt="blank"></image>
       </list-item>
@@ -84,6 +84,9 @@
       </list-item>
       <list-item class="block buttonRow" type="theme" if="{{ layout.supportsTheme }}">
         <text class="button" style="{{ layout.buttonStyle }}" @click="showSolar">{{ skyLabel }}</text>
+      </list-item>
+      <list-item class="block buttonRow" type="photoSetting" if="{{ layout.supportsTheme }}">
+        <text class="button" style="{{ layout.buttonStyle }}" @click="toggleCarPhoto">{{ showCarPhoto ? '显示车模 · 开' : '显示车模 · 关' }}</text>
       </list-item>
       <list-item class="block headingRow" type="layoutTitle" if="{{ canChooseLayout }}"><text class="title">车控布局</text></list-item>
       <list-item class="block buttonRow" type="controlGrid" if="{{ canChooseLayout }}">
@@ -261,6 +264,8 @@ const maxFastPhotoPolls = 16
 // Fixed paths bound storage even after a process kill. Keep each path reserved through async deletion.
 const photoPaths = ['internal://cache/garage-car-0.png', 'internal://cache/garage-car-1.png']
 const busyPhotoPaths = [null, null]
+const photoWrites = [0, 0]
+const photoCacheKey = 'garageLastCarPhoto'
 let nextPhotoPath = 0
 function deletePhotoFile(photo) {
   if (busyPhotoPaths[photo.slot] !== photo || photo.deleting) return
@@ -339,7 +344,7 @@ export default {
     mode: 'home', vehicle: '小领通', status: '正在连接手机', range: '—', unit: 'km',
     condition: '', battery: '—', fuel: '', time: '等候卡片更新', note: '', photoSrc: '', photoFallback:false,
     actions: [], singleRows: [], pairedRows: [], layout: screenLayout({}), question: '', confirmTile: controlTile({}),
-    controlList:false, canChooseLayout:false, refreshActive:false, versionLabel:'',
+    controlList:false, canChooseLayout:false, showCarPhoto:true, refreshActive:false, versionLabel:'',
     backdrop:{}, motionVisible:false, motionScene:'sky', motionImage:'', remoteBackdrop:'',
     sceneLabel:'主题 · 蓝天与星空', themeSyncInfo:'等待手机主题', skyLabel:'昼夜 · 跟随手机', skyMode:'follow',
     solarInfo:'', riseTime:'06:00', setTime:'18:00'
@@ -419,8 +424,14 @@ export default {
   loadAppearance() {
     if (this.appearanceLoaded) return
     this.appearanceLoaded = true
+    try {
+      require('@system.storage').get({key:'garageShowCarPhoto', success:value => {
+        if (!this.destroyed && !this.photoSettingPicked && value === 'off') this.setCarPhotoVisible(false)
+      }})
+    } catch (error) { /* Keep the default when storage is unavailable. */ }
     this.loadSkyMode()
     this.restoreRemoteTheme()
+    this.restorePhoto()
     // A delayed storage read can race both the first phone snapshot and a new tap.
     // Never write that snapshot over an unread, unacknowledged band selection.
     this.sceneReading = true
@@ -739,6 +750,37 @@ export default {
       if (store && store.set) store.set({key:'skyMode', value:JSON.stringify({mode:this.skyMode, rise:this.riseMinute, set:this.setMinute})})
     } catch (error) { /* Current selection remains available in memory. */ }
   },
+  restorePhoto() {
+    try {
+      const file = require('@system.file')
+      if (!file || !file.readArrayBuffer) return
+      require('@system.storage').get({key:photoCacheKey, success:value => {
+        let meta
+        try { if (typeof value === 'string' && value.length < 1024) meta = JSON.parse(value) } catch (error) { return }
+        if (!meta || (meta.slot !== 0 && meta.slot !== 1) || typeof meta.vehicle !== 'string' || !meta.vehicle.trim() ||
+            typeof meta.id !== 'string' || !meta.id || meta.id.length > 128 || !Number.isInteger(meta.crc) ||
+            !Number.isInteger(meta.size) || meta.size < 45 || meta.size > maxPhotoChars * 3 / 4) return
+        const slot = meta.slot, revision = photoWrites[slot], uri = photoPaths[slot]
+        const usable = () => !this.destroyed && this.layout.supportsTheme && this.showCarPhoto && !this.photoFile &&
+          !busyPhotoPaths[slot] && revision === photoWrites[slot] &&
+          (!this.photoReplySeen || (this.photoTransfer && this.photoTransfer.id === meta.id && this.vehicle === meta.vehicle))
+        if (!usable()) return
+        try {
+          file.readArrayBuffer({uri:uri, length:meta.size + 1, success:result => {
+            if (!usable() || !result || !result.buffer) return
+            const bytes = new Uint8Array(result.buffer)
+            if (bytes.length !== meta.size || !validPngBytes(bytes, 512) ||
+                ((updatePngCrc(0xffffffff, bytes, 0, bytes.length) ^ 0xffffffff) >>> 0) !== meta.crc) return
+            this.photoTransfer = null
+            const photo = {id:meta.id, vehicle:meta.vehicle, slot:slot, uri:uri, ready:true, persisted:true, file:file}
+            this.photoFile = photo
+            busyPhotoPaths[slot] = photo
+            nextPhotoPath = 1 - slot
+          }})
+        } catch (error) { /* Resume the normal transfer on older firmware. */ }
+      }})
+    } catch (error) { /* File and storage APIs are optional. */ }
+  },
   clearPhoto() {
     this.photoTransfer = null
     if (this.photoSrc) this.photoSrc = ''
@@ -746,7 +788,8 @@ export default {
     this.photoFile = null
     if (photo) {
       clearTimeout(photo.timer)
-      if (photo.ready) deletePhotoFile(photo)
+      if (this.destroyed && photo.persisted && busyPhotoPaths[photo.slot] === photo) busyPhotoPaths[photo.slot] = null
+      else if (photo.ready) deletePhotoFile(photo)
     }
     // An invalidated writer releases its own path when its callback arrives.
   },
@@ -769,7 +812,7 @@ export default {
     return Date.now() < this.feedBusyUntil
   },
   canRequestPhoto() {
-    return !this.feedBusy() && Date.now() >= this.photoRetryAt &&
+    return this.showCarPhoto && !this.feedBusy() && Date.now() >= this.photoRetryAt &&
       (!!this.photoFile || !busyPhotoPaths[0] || !busyPhotoPaths[1])
   },
   suspendPhoto() {
@@ -778,7 +821,7 @@ export default {
     if (!this.destroyed && this.photoFile && this.photoFile.ready) this.photoSrc = ''
     else this.clearPhoto()
   },
-  savePhoto(id, text, hd) {
+  savePhoto(id, text, hd, vehicle) {
     const slot = busyPhotoPaths[nextPhotoPath] ? 1 - nextPhotoPath : nextPhotoPath
     if (busyPhotoPaths[slot]) return
     const buffer = decodePng(text)
@@ -791,7 +834,8 @@ export default {
       this.deferPhoto(hd)
       return
     }
-    const photo = {id:id, slot:slot, uri:photoPaths[slot], file:file, ready:false, hd:hd}
+    photoWrites[slot]++
+    const photo = {id:id, vehicle:vehicle, slot:slot, uri:photoPaths[slot], file:file, ready:false, hd:hd}
     this.photoFile = photo
     busyPhotoPaths[slot] = photo
     nextPhotoPath = 1 - slot
@@ -807,6 +851,14 @@ export default {
       clearTimeout(photo.timer)
       if (!stillWanted()) { deletePhotoFile(photo); return }
       photo.ready = true
+      try {
+        if (file.readArrayBuffer) {
+          const meta = {id:id, vehicle:vehicle, slot:slot, size:buffer.length,
+            crc:(updatePngCrc(0xffffffff, buffer, 0, buffer.length) ^ 0xffffffff) >>> 0}
+          require('@system.storage').set({key:photoCacheKey, value:JSON.stringify(meta)})
+          photo.persisted = true
+        }
+      } catch (error) { /* The in-memory file still works for this session. */ }
       if (!this.feedBusy() && !this.queuedRefresh && !(this.pending && this.pending.type === 'refresh'))
         this.photoSrc = photo.uri
     }
@@ -820,6 +872,7 @@ export default {
   },
   receivePhoto(request, data) {
     // Only an opted-in status reply is authoritative. An empty or missing id also covers old phones.
+    this.photoReplySeen = true
     const id = data.carPhotoId
     if (typeof data.vehicle !== 'string' || !data.vehicle.trim() || typeof id !== 'string' || !id || id.length > 128) {
       this.clearPhoto()
@@ -851,7 +904,7 @@ export default {
     const text = (transfer ? transfer.text : '') + chunk
     if (text.length === total) {
       this.photoTransfer = null
-      this.savePhoto(id, text, request.bandPhotoHd === true)
+      this.savePhoto(id, text, request.bandPhotoHd === true, data.vehicle)
       return !this.photoFile && !this.photoFallback && this.photoHdFailed
     }
     this.photoTransfer = {id:id, total:total, text:text}
@@ -900,6 +953,23 @@ export default {
   },
   showSettings() {
     if (!this.choice) this.mode = 'settings'
+  },
+  toggleCarPhoto() {
+    if (this.mode !== 'settings' || !this.layout.supportsTheme) return
+    this.photoSettingPicked = true
+    this.setCarPhotoVisible(!this.showCarPhoto)
+    try {
+      require('@system.storage').set({key:'garageShowCarPhoto', value:this.showCarPhoto ? 'on' : 'off'})
+    } catch (error) { /* Keep the choice for this session. */ }
+  },
+  setCarPhotoVisible(visible) {
+    this.showCarPhoto = visible
+    this.clearPhoto()
+    this.photoFallback = false
+    this.photoHdFailed = false
+    this.photoRetryAt = 0
+    this.photoProbeAt = 0
+    this.photoBurst = 0
   },
   refreshFromSettings() {
     this.home()
@@ -1025,7 +1095,7 @@ export default {
     this.mode = settingsMode
     this.fastPollUntil = 0
     this.suspendPhoto()
-    this.photoFallback = true
+    this.photoFallback = !this.photoFile
     this.photoBurst = 0
     this.actions = []
     this.singleRows = []
@@ -1150,15 +1220,17 @@ export default {
     const s = reply.data || {}
     const vehicle = s.vehicle || '小领通'
     const vehicleChanged = vehicle !== this.vehicle
-    if (vehicleChanged) {
-      this.clearPhoto()
+    const cacheFromOtherVehicle = this.photoFile && this.photoFile.vehicle !== vehicle &&
+      request.carPhotoId && request.carPhotoId === s.carPhotoId && !s.carPhotoChunk
+    if (vehicleChanged || (this.photoFile && this.photoFile.vehicle !== vehicle)) {
+      if (!this.photoFile || this.photoFile.vehicle !== vehicle) this.clearPhoto()
       this.photoFallback = false
       this.photoHdFailed = false
       this.photoProbeAt = 0
       this.photoRetryAt = 0
     }
     const morePhoto = request.bandPhoto && !this.queuedRefresh && !this.feedBusy() &&
-      this.layout.supportsTheme && this.receivePhoto(request, s)
+      this.layout.supportsTheme && this.showCarPhoto && (cacheFromOtherVehicle || this.receivePhoto(request, s))
     this.vehicle = vehicle
     this.range = s.range || '—'
     this.unit = s.unit || 'km'

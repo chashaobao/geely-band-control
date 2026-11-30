@@ -58,11 +58,16 @@ final class PhoneWearUpdates {
     private String exportVersion;
     private String exportName;
     private static final int VELA_PERMISSION = 274;
+    private static final int PICK_FITNESS_DEVICE = 275;
+    private String preferredVelaAddress;
+    private boolean openVelaAfterSelection;
 
     PhoneWearUpdates(Activity activity, Bundle saved) {
         this.activity = activity;
         this.phoneApk = new PhoneApkUpdate(activity, saved);
         if (saved == null) return;
+        preferredVelaAddress = VelaAuthKeys.normalizeAddress(saved.getString("preferredVelaAddress"));
+        openVelaAfterSelection = saved.getBoolean("openVelaAfterSelection");
         String name = saved.getString("wearExportFile", "");
         if (name.matches("wear-update-[0-9]+\\.tmp")) {
             File file = new File(activity.getCacheDir(), name);
@@ -75,6 +80,16 @@ final class PhoneWearUpdates {
     }
 
     void show(boolean watch) {
+        preferredVelaAddress = null;
+        choosePackage(watch);
+    }
+
+    void showFitnessDevices() {
+        if (!resumed || operation != null) return;
+        activity.startActivityForResult(new Intent(activity, FitnessDevicesActivity.class), PICK_FITNESS_DEVICE);
+    }
+
+    private void choosePackage(boolean watch) {
         if (!resumed || operation != null) return;
         if (!watch && exportFile != null) { rpkActions(); return; }
         choose(watch ? "选择 Watch APK 来源" : "选择 Vela RPK 来源",
@@ -399,6 +414,11 @@ final class PhoneWearUpdates {
             }
         }
         closeDialog();
+        BluetoothDevice target = FitnessDevicesActivity.bondedDevice(activity, preferredVelaAddress);
+        if (target != null) {
+            confirmVela(target);
+            return;
+        }
         dialog = com.mario.lynkband.vela.VelaDevicePicker.show(activity, this::confirmVela);
     }
 
@@ -412,38 +432,37 @@ final class PhoneWearUpdates {
         input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         input.setHint("32 位十六进制 AuthKey");
-        byte[] savedKey = VelaAuthKeys.load(activity, address);
-        boolean hasSavedKey = savedKey != null;
-        if (savedKey != null) {
-            input.setText(VelaAuthKeys.format(savedKey));
-            input.setSelection(input.length());
-            java.util.Arrays.fill(savedKey, (byte) 0);
-        }
+        boolean hasSavedKey = VelaAuthKeys.has(activity, address);
         android.widget.LinearLayout form = new android.widget.LinearLayout(activity);
         form.setOrientation(android.widget.LinearLayout.VERTICAL);
         android.widget.Spinner protocol = new android.widget.Spinner(activity);
         protocol.setAdapter(new android.widget.ArrayAdapter<>(activity, android.R.layout.simple_spinner_dropdown_item,
                 VelaInstaller.Mode.values()));
         form.addView(protocol);
-        form.addView(input);
+        if (!hasSavedKey) form.addView(input);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("确认蓝牙安装")
                 .setMessage((device.getName() == null ? "Vela" : device.getName()) + " · " + address
                         + "\n" + exportName + "\n"
-                        + (hasSavedKey ? "已带出本机加密保存的 AuthKey，可直接安装。" : "请输入这台设备的绑定密钥，验证后将加密保存到本机。"))
+                        + (hasSavedKey ? "安装时将使用这台设备已保存在本机的密钥。" : "首次安装需要这台设备的 AuthKey，认证成功后保存在本机。"))
                 .setView(form).setNegativeButton("返回", (d, w) -> rpkActions()).setPositiveButton("安装", null);
         if (hasSavedKey) {
             builder.setNeutralButton("清除已保存密钥", (d, w) -> {
                 VelaAuthKeys.clear(activity, address);
-                input.getText().clear();
                 Toast.makeText(activity, "已清除这台设备的 AuthKey", Toast.LENGTH_SHORT).show();
+                confirmVela(device);
             });
         }
         AlertDialog prompt = display(builder);
         prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             byte[] key;
-            try { key = VelaInstaller.key(input.getText().toString()); }
-            catch (IllegalArgumentException invalid) { input.setError("请输入有效的 32 位十六进制密钥"); return; }
-            input.getText().clear();
+            if (hasSavedKey) {
+                key = VelaAuthKeys.load(activity, address);
+                if (key == null) { confirmVela(device); return; }
+            } else {
+                try { key = VelaInstaller.key(input.getText().toString()); }
+                catch (IllegalArgumentException invalid) { input.setError("请输入有效的 32 位十六进制密钥"); return; }
+                input.getText().clear();
+            }
             File file = exportFile;
             String version = exportVersion;
             VelaInstaller.Mode mode = (VelaInstaller.Mode) protocol.getSelectedItem();
@@ -527,6 +546,14 @@ final class PhoneWearUpdates {
     }
 
     boolean activityResult(int request, int result, Intent data) {
+        if (request == PICK_FITNESS_DEVICE) {
+            if (result == Activity.RESULT_OK && data != null) {
+                preferredVelaAddress = VelaAuthKeys.normalizeAddress(data.getStringExtra(FitnessDevicesActivity.ADDRESS));
+                openVelaAfterSelection = true;
+                if (resumed) handleFitnessSelection();
+            }
+            return true;
+        }
         if (phoneApk.activityResult(request, result)) return true;
         if (request != PICK_WATCH && request != PICK_RPK && request != SAVE_RPK) return false;
         Uri uri = result == Activity.RESULT_OK && data != null ? data.getData() : null;
@@ -604,6 +631,13 @@ final class PhoneWearUpdates {
         resumed = true;
         handleResult();
         phoneApk.resume();
+        handleFitnessSelection();
+    }
+
+    private void handleFitnessSelection() {
+        if (!openVelaAfterSelection) return;
+        openVelaAfterSelection = false;
+        choosePackage(false);
     }
 
     void stop() {
@@ -614,6 +648,8 @@ final class PhoneWearUpdates {
 
     void save(Bundle state) {
         phoneApk.save(state);
+        state.putString("preferredVelaAddress", preferredVelaAddress);
+        state.putBoolean("openVelaAfterSelection", openVelaAfterSelection);
         if (exportFile != null) {
             state.putString("wearExportFile", exportFile.getName());
             state.putString("wearExportVersion", exportVersion);

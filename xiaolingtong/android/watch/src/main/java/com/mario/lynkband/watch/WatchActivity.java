@@ -77,7 +77,7 @@ public final class WatchActivity extends Activity implements PhoneLink.Listener 
                                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
-        link = new PhoneLink(main, this);
+        link = new PhoneLink(main, this, new WatchPhotoCache(getCacheDir()));
         update = new WatchUpdate(this, main, link, saved, this::updateLinkChanged);
         face =
                 new WatchFace(
@@ -263,7 +263,7 @@ public final class WatchActivity extends Activity implements PhoneLink.Listener 
         state.photoResolved = false;
         connectionStartedAt = SystemClock.elapsedRealtime();
         render();
-        link.connect(adapter, address);
+        link.connect(adapter, address, face.showsCarPhoto());
     }
 
     @Override
@@ -273,8 +273,9 @@ public final class WatchActivity extends Activity implements PhoneLink.Listener 
     }
 
     @Override
-    public void connected() {
+    public void connected(WatchPhotoCache.Entry cached) {
         if (visible) {
+            state.cachedPhoto = cached;
             firstReply = true;
             socketReadyAt = SystemClock.elapsedRealtime();
             Log.i("WristLynkLink", "Bluetooth socket ready in " + (socketReadyAt - connectionStartedAt) + " ms");
@@ -322,7 +323,12 @@ public final class WatchActivity extends Activity implements PhoneLink.Listener 
         boolean initialStatus = firstReply && statusReply;
         boolean themeReply = state.readingTheme();
         try {
+            JSONObject data = response.optJSONObject("data");
+            String encoded = photo != null && data != null ? data.optString("carPhoto") : "";
             state.apply(response, photo, SystemClock.elapsedRealtime());
+            if (face.showsCarPhoto() && photo != null && state.carPhoto == photo && !encoded.isEmpty()) {
+                link.cachePhoto(data.optString("vehicle"), data.optString("carPhotoId"), encoded);
+            }
             if (statusReply) {
                 face.mergeLandscape(response.optJSONObject("landscapeSync"));
                 themes.acceptOffer(response);
@@ -372,7 +378,7 @@ public final class WatchActivity extends Activity implements PhoneLink.Listener 
             send("refresh", null);
             return;
         }
-        if (initialStatus && !state.confirming()) {
+        if (initialStatus && face.showsCarPhoto() && state.carPhoto == null && !state.confirming()) {
             send("status", null);
             return;
         }
@@ -398,7 +404,8 @@ public final class WatchActivity extends Activity implements PhoneLink.Listener 
                 return;
             }
             // Show the snapshot before the phone encodes and transfers a fresh photo.
-            if (firstReply && "status".equals(type)) request.remove("carPhotoId");
+            if (!face.showsCarPhoto() || (firstReply && "status".equals(type) && state.cachedPhoto == null))
+                request.remove("carPhotoId");
             main.removeCallbacks(poll);
             main.removeCallbacks(expire);
             if ("status".equals(type)) request.put("landscapeSync", face.landscapeSnapshot()).put(ThemeArt.CAPABILITY, true);

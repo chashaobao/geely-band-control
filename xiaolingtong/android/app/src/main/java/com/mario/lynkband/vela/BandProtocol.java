@@ -7,6 +7,7 @@ import org.bouncycastle.crypto.modes.CCMModeCipher;
 import org.bouncycastle.crypto.params.AEADParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
@@ -37,6 +38,8 @@ final class BandProtocol implements AutoCloseable {
     private static final int TRANSFER_HEADER = 6;
     private static final int DEFAULT_SLICE = 4096;
     private static final int PACKETS_PER_WINDOW = 18;
+    // Some SPP peers advertise three slots but drop the link on sustained three-part MASS writes.
+    private static final int SPP_MASS_BATCH = 2;
     private static final int TRANSFER_ATTEMPTS = 3;
     private static final int IDLE_REPLY_MS = 650;
 
@@ -63,6 +66,7 @@ final class BandProtocol implements AutoCloseable {
     private BandMessages.Response receivedDuringTransfer;
     private int sequence;
     private int window = PACKETS_PER_WINDOW;
+    private String transport = "SPP V2";
     private boolean authenticated;
     private boolean transferCompleted;
     private long authenticatedAt;
@@ -207,6 +211,8 @@ final class BandProtocol implements AutoCloseable {
                 frame.type() == BandWire.SESSION && frame.payload().length > 0
                         && frame.payload()[0] == 2 ? frame.payload() : null);
         window = Math.min(transferWindow(start), request[15] & 255);
+        transport = blePayload > 0 ? "BLE V2" : "SPP V2";
+        if (blePayload == 0) window = Math.min(window, SPP_MASS_BATCH);
         trace.event("auth.session_reply", "window", window);
 
     }
@@ -367,12 +373,12 @@ final class BandProtocol implements AutoCloseable {
                 frames[frameIndex++] = BandWire.encode(BandWire.DATA, sequence, payload);
                 sequence = (sequence + 1) & 0xff;
             }
-            sendWindow(frames, firstSequence, windowEnd - frames.length + 1);
+            sendWindow(frames, firstSequence, windowEnd - frames.length + 1, chunks);
             progress.report("正在发送 RPK", chunk * 100 / chunks);
         }
     }
 
-    private void sendWindow(byte[][] frames, int firstSequence, int firstPart) throws Exception {
+    private void sendWindow(byte[][] frames, int firstSequence, int firstPart, int totalParts) throws Exception {
         int next = 0;
         for (int attempt = 0; attempt < TRANSFER_ATTEMPTS && next < frames.length; attempt++) {
             trace.event("transfer.window_send", "part", firstPart + next, "seq", (firstSequence + next) & 0xff,
@@ -383,7 +389,7 @@ final class BandProtocol implements AutoCloseable {
                     wire.write(frames[index]);
                 } catch (IOException failure) {
                     trace.event("transfer.write_failed_at", "part", firstPart + index, "seq", (firstSequence + index) & 0xff);
-                    throw failure;
+                    throw transferFailure("写入", firstPart + index, firstPart + next - 1, totalParts, failure);
                 }
             }
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
@@ -409,11 +415,24 @@ final class BandProtocol implements AutoCloseable {
             } catch (SocketTimeoutException noAckYet) {
                 trace.event("transfer.ack_timeout", "part", firstPart + next, "attempt", attempt + 1);
                 // Retransmit only the outstanding suffix, with the original sequence numbers.
+            } catch (InstallFailure | SessionRestarted specific) {
+                throw specific;
+            } catch (IOException failure) {
+                throw transferFailure("等待设备确认", firstPart + next, firstPart + next - 1, totalParts, failure);
             }
         }
-        if (next != frames.length) throw new InstallFailure("发送 RPK 阶段，设备未确认收到分片。");
+        if (next != frames.length) {
+            throw transferFailure("重试后仍未确认", firstPart + next, firstPart + next - 1, totalParts, null);
+        }
         trace.event("transfer.window_acked", "through_part", firstPart + frames.length - 1,
                 "seq", (firstSequence + frames.length - 1) & 0xff);
+    }
+
+    private InstallFailure transferFailure(String operation, int part, int acknowledged, int total, IOException cause) {
+        String detail = transport + " 发送 RPK 失败（已确认 " + acknowledged + "/" + total + " 片）。"
+                + operation + "第 " + part + " 片";
+        if (cause instanceof EOFException) return new InstallFailure(detail + "时连接已关闭。", cause);
+        return new InstallFailure(detail + (cause == null ? "。" : "时连接出错。"), cause);
     }
 
     static int transferSlice(int mass, int app) {

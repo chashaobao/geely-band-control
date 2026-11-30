@@ -17,8 +17,33 @@ record ControlItem(ControlCategory category, String state, String action, int ma
     private static final String[] ICON_SUFFIXES = {"on", "on2", "ons", "on3", "off", "off2", "offs", "off3"};
     private record Reference(Resources resources, android.content.res.Configuration config, int id) {}
     private static final class ReferenceIcons {
-        static final LruCache<Reference, int[]> cache = new LruCache<>(48);
+        static final LruCache<Reference, int[]> cache = new LruCache<>(96);
+        static final LruCache<Detection, ControlCategory> types = new LruCache<>(32);
     }
+    private record Detection(Reference resource, String signature, String description, boolean clickable) {}
+
+    static ControlCategory detect(CardContent.Slot slot) {
+        if (!slot.stateVisible() || slot.loading() || slot.icon() == null || slot.icon().getDrawable() == null)
+            return ControlCategory.OTHER;
+        Resources res = slot.icon().getResources();
+        Detection key = new Detection(new Reference(res, new android.content.res.Configuration(res.getConfiguration()), 0),
+                slot.signature(), CardContent.describedAction(slot), slot.target() != null);
+        ControlCategory cached = ReferenceIcons.types.get(key);
+        if (cached != null) return cached;
+        int[] actual = pixels(slot.icon().getDrawable());
+        ControlCategory detected = ControlCategory.OTHER;
+        for (ControlCategory type : ControlCategory.values()) {
+            if (type == ControlCategory.OTHER || resolve(type, slot, actual).state.equals("unknown")) continue;
+            if (detected != ControlCategory.OTHER) {
+                detected = ControlCategory.OTHER;
+                break;
+            }
+            detected = type;
+        }
+        ReferenceIcons.types.put(key, detected);
+        return detected;
+    }
+
     String label() {
         if (category == ControlCategory.OTHER) return "选择按钮类型";
         if (state.equals("momentary")) return category.title;
@@ -45,14 +70,18 @@ record ControlItem(ControlCategory category, String state, String action, int ma
     }
 
     static ControlItem resolve(ControlCategory category, CardContent.Slot slot) {
+        return resolve(category, slot, null);
+    }
+
+    private static ControlItem resolve(ControlCategory category, CardContent.Slot slot, int[] actual) {
         if (!slot.stateVisible()) return new ControlItem(category, "unknown", "");
         if (slot.loading()) return new ControlItem(category, "loading", "");
         if (category == ControlCategory.OTHER || slot.icon() == null)
             return new ControlItem(category, "unknown", "");
+        if (slot.icon().getDrawable() == null) return new ControlItem(category, "unknown", "");
+        if (actual == null) actual = pixels(slot.icon().getDrawable());
         if (category == ControlCategory.FIND) {
             ImageView icon = slot.icon();
-            if (icon.getDrawable() == null) return new ControlItem(category, "unknown", "");
-            int[] actual = pixels(icon.getDrawable());
             for (String name : new String[]{"ic_ck_xc", "ic_ck_xc2", "ic_ck_xcs"}) {
                 int id = icon.getResources().getIdentifier(name, "mipmap", LynkWidget.OWNER);
                 if (id != 0 && matches(icon.getResources(), id, actual)) {
@@ -73,7 +102,7 @@ record ControlItem(ControlCategory category, String state, String action, int ma
             default -> null;
         };
         if (pair == null) return new ControlItem(category, "unknown", "");
-        Match match = recognizedIcon(slot.icon(), pair[0]);
+        Match match = recognizedIcon(slot.icon(), pair[0], actual);
         String direction = match.direction();
         if (direction.isEmpty() && slot.target() != null) {
             String action = CardContent.describedAction(slot);
@@ -87,9 +116,8 @@ record ControlItem(ControlCategory category, String state, String action, int ma
         };
     }
 
-    private static Match recognizedIcon(ImageView icon, String prefix) {
+    private static Match recognizedIcon(ImageView icon, String prefix, int[] actual) {
         Resources res = icon.getResources();
-        int[] actual = pixels(icon.getDrawable());
         String result = "";
         int matchedId = 0;
         for (String suffix : ICON_SUFFIXES) {

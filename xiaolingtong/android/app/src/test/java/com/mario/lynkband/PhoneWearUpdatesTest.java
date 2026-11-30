@@ -109,6 +109,8 @@ public class PhoneWearUpdatesTest {
         assertTrue(PhoneWearReleases.compareVersions("0.3.9", "0.3.42") < 0);
         assertEquals(0, PhoneWearReleases.compareVersions("0.3.42", "0.3.42"));
         assertTrue(PhoneWearReleases.compareVersions("1.0.0", "0.3.42") > 0);
+        assertTrue(PhoneWearReleases.compareVersions("0.3.62", "0.3.63-test.3") < 0);
+        assertTrue(PhoneWearReleases.compareVersions("0.3.63", "0.3.63-test.3") > 0);
     }
 
     @Test public void cdnAllowlistRejectsOtherHostsSchemesAndPorts() {

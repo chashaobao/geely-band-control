@@ -216,13 +216,14 @@ final class PhoneWearReleases {
     }
 
     static int compareVersions(String first, String second) {
-        String[] left = first.split("\\.");
-        String[] right = second.split("\\.");
+        String[] left = first.split("[.-]");
+        String[] right = second.split("[.-]");
         for (int i = 0; i < 3; i++) {
             int compared = Integer.compare(Integer.parseInt(left[i]), Integer.parseInt(right[i]));
             if (compared != 0) return compared;
         }
-        return 0;
+        // The online index contains stable versions, while a local build can have a -test.N suffix.
+        return Boolean.compare(left.length == 3, right.length == 3);
     }
 
     static String checksum(String document, String name) throws IOException {

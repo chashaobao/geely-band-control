@@ -11,6 +11,7 @@ import com.mario.lynkband.ui.AmbientMotion;
 import android.annotation.SuppressLint;
 import com.mario.lynkband.transport.PairedDevice;
 import com.mario.lynkband.transport.ControlCategory;
+import com.mario.lynkband.vela.VelaAuthKeys;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
@@ -45,13 +46,14 @@ public final class MainActivity extends Activity {
     private Button apkType, rpkType;
     private FrameLayout hostFrame;
     private TextView state, last;
-    private Button bind, authorize, watch;
+    private Button bind, authorize, watch, fitnessDevices;
     private Switch voiceSwitch, voiceConfirm;
     private Button voiceAccess;
     private boolean triedAutoBinding, triedAutoCommunication;
     private TextView noSlots;
     private AlertDialog itemPicker;
     private String pickerVehicle, pickerSlot;
+    private TextView controlVehicle;
     private SharedPreferences themePrefs;
     private ThemeLibrary.Entry renderedTheme;
     private final ExecutorService themeWorker = Executors.newSingleThreadExecutor();
@@ -61,8 +63,8 @@ public final class MainActivity extends Activity {
     };
     private SolarController solar;
     private boolean night, changingScene;
-    private LinearLayout landscapeBackground;
-    private View landscapeFade;
+    private GlassPanel.Backdrop glassBackdrop;
+    private final List<GlassPanel> glassPanels = new ArrayList<>();
     private ImageView landscapeImage;
     private AmbientMotion landscapeMotion;
     private TextView themeCaption, solarInfo;
@@ -82,7 +84,6 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        clearLegacyLoginCookies();
         app = (WristApp) getApplication();
         wearUpdates = new PhoneWearUpdates(this, saved);
         triedAutoBinding = saved != null && saved.getBoolean("triedAutoBinding");
@@ -107,10 +108,11 @@ public final class MainActivity extends Activity {
         }
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(12), dp(26), dp(12), dp(24));
+        page.setPadding(dp(16), dp(20), dp(16), dp(32));
         scroll.addView(page);
         FrameLayout root = new FrameLayout(this);
         addFixedLandscape(root);
+        scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> invalidateGlass());
         root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
 
@@ -119,14 +121,20 @@ public final class MainActivity extends Activity {
         hostFrame = new FrameLayout(this);
         group.addView(hostFrame, new LinearLayout.LayoutParams(-1, dp(175)));
         bind = button("", v -> binding());
+        section("车控", true);
+        controlVehicle = line("", 15, getColor(R.color.ink));
+        noSlots = line("", 14, getColor(R.color.ink));
+        rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        group.addView(rows);
+        last = line("", 14, getColor(R.color.muted));
         section("设备", true);
         LinearLayout types = new LinearLayout(this);
-        types.setBackground(glass(getColor(R.color.bg), 0x49, 0x27));
         types.setPadding(dp(3), dp(3), dp(3), dp(3));
         group.addView(types);
-        apkType=typeButton(types, "android", true);
+        apkType=typeButton(types, "Android", true);
         rpkType=typeButton(types, "Vela", false);
-        state = line("", 17, getColor(R.color.link));
+        state = line("", 17, getColor(R.color.ink));
         state.setPadding(dp(4),dp(15),dp(4),dp(6));
         watch = button("选择已配对的手表", v -> selectWatch());
         if ("Xiaomi".equalsIgnoreCase(Build.MANUFACTURER)) {
@@ -139,14 +147,8 @@ public final class MainActivity extends Activity {
                             android.net.Uri.fromParts("package", getPackageName(), null)))).show());
         }
         authorize = button("授权 Vela 手环通信", v -> app.link.authorize());
+        fitnessDevices = button("运动健康已连接设备", v -> wearUpdates.showFitnessDevices());
         button("穿戴端更新", v -> wearUpdates.show(app.androidWear()));
-        section("车控", true);
-        line("对照官方卡片，点「编辑」选择按钮类型。", 14, getColor(R.color.muted));
-        noSlots = line("", 14, getColor(R.color.muted));
-        rows = new LinearLayout(this);
-        rows.setOrientation(LinearLayout.VERTICAL);
-        group.addView(rows);
-        last = line("", 14, getColor(R.color.muted));
         section("米家", true);
         voiceSwitch = new Switch(this);
         voiceSwitch.setText("允许小爱语音车控");
@@ -248,35 +250,28 @@ public final class MainActivity extends Activity {
     }
 
     private void addFixedLandscape(FrameLayout root) {
-        landscapeBackground = new LinearLayout(this);
-        landscapeBackground.setOrientation(LinearLayout.VERTICAL);
-        landscapeBackground.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        root.addView(landscapeBackground, new FrameLayout.LayoutParams(-1, -1));
-        // Fit the square artwork to the phone width. Shallow windows trim sky and foreground.
         FrameLayout scenery = new FrameLayout(this);
-        LinearLayout.LayoutParams artwork = new LinearLayout.LayoutParams(-1, 0);
-        landscapeBackground.addView(scenery, artwork);
-        landscapeBackground.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int height = Math.round((b - t) * 2f / 3f);
-            if (artwork.height != height) {
-                artwork.height = height;
-                scenery.setLayoutParams(artwork);
-            }
-        });
+        scenery.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        root.addView(scenery, new FrameLayout.LayoutParams(-1, -1));
         landscapeImage = new ImageView(this);
         landscapeImage.setId(R.id.phone_landscape_image);
         landscapeImage.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         landscapeImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
         scenery.addView(landscapeImage, new FrameLayout.LayoutParams(-1, -1));
         View shade = new View(this);
-        shade.setBackgroundColor(night ? 0x3009131d : android.graphics.Color.TRANSPARENT);
+        shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                night ? new int[]{0x64081320, 0x6c081320, 0x80081320}
+                        : new int[]{0x96f4f7fa, 0x6cf4f7fa, 0x85f4f7fa}));
         shade.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        scenery.addView(shade, new FrameLayout.LayoutParams(-1, -1));
-        landscapeFade = new View(this);
-        scenery.addView(landscapeFade, new FrameLayout.LayoutParams(-1, -1));
+        glassBackdrop = new GlassPanel.Backdrop(landscapeImage, shade);
+        scenery.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            glassBackdrop.changed();
+            invalidateGlass();
+        });
         landscapeMotion = new AmbientMotion(this);
         landscapeMotion.setCenterCrop(true);
         scenery.addView(landscapeMotion, new FrameLayout.LayoutParams(-1, -1));
+        scenery.addView(shade, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private void addPageHeading() {
@@ -285,10 +280,10 @@ public final class MainActivity extends Activity {
         heading.setPadding(dp(4), dp(12), dp(4), dp(16));
         TextView title = text(getString(R.string.app_name), 29, night ? 0xffffffff : 0xff10222c);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        title.setShadowLayer(dp(3), 0, dp(1), night ? 0x99000000 : 0xafffffff);
+        if (night) title.setShadowLayer(dp(2), 0, dp(1), 0x88000000);
         heading.addView(title);
         themeCaption = text("", 15, night ? 0xfff3f7fb : 0xff14232e);
-        themeCaption.setShadowLayer(dp(2), 0, dp(1), night ? 0x66000000 : 0xaaffffff);
+        if (night) themeCaption.setShadowLayer(dp(2), 0, dp(1), 0x66000000);
         heading.addView(themeCaption);
         heading.setOnClickListener(v -> chooseLandscape());
         page.addView(heading);
@@ -299,15 +294,11 @@ public final class MainActivity extends Activity {
         ThemeLibrary.Entry selected = app.themes.selected();
         renderedTheme = selected;
         String title = selected == null ? scene.title : selected.title() + " · " + selected.versionLabel();
-        int base = scene.baseColor(night);
-        int rgb = base & 0x00ffffff;
-        landscapeBackground.setBackgroundColor(base);
-        landscapeFade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{rgb, rgb, rgb, rgb, rgb | 0x20000000, rgb | 0x85000000,
-                        rgb | 0xdc000000, base}));
         android.graphics.Bitmap preview = app.themes.preview(night);
         if (preview == null) landscapeImage.setImageResource(scene.image(night));
         else landscapeImage.setImageBitmap(preview);
+        glassBackdrop.changed();
+        invalidateGlass();
         landscapeMotion.setScene(selected == null ? scene.name() : selected.id().toUpperCase(java.util.Locale.ROOT), night);
         String caption = title + (night ? " · 夜间" : " · 日间");
         themeCaption.setText(caption);
@@ -590,26 +581,6 @@ public final class MainActivity extends Activity {
                 }).show();
     }
 
-    private void clearLegacyLoginCookies() {
-        SharedPreferences migrations = getSharedPreferences("migrations", MODE_PRIVATE);
-        if (migrations.getBoolean("legacyLoginCookiesCleared", false)) return;
-
-        // The 0.3.61 login screen was the only user of this app's WebView profile.
-        if (!new java.io.File(getDataDir(), "app_webview").isDirectory()) {
-            migrations.edit().putBoolean("legacyLoginCookiesCleared", true).apply();
-            return;
-        }
-        try {
-            android.webkit.CookieManager cookies = android.webkit.CookieManager.getInstance();
-            cookies.removeAllCookies(removed -> {
-                cookies.flush();
-                migrations.edit().putBoolean("legacyLoginCookiesCleared", true).apply();
-            });
-        } catch (RuntimeException unavailable) {
-            // A disabled WebView provider can become available on a later launch.
-        }
-    }
-
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
         if (code == PICK_THEME_ZIP) {
@@ -689,16 +660,20 @@ public final class MainActivity extends Activity {
         styleType(apkType,apk);
         styleType(rpkType,!apk);
         watch.setVisibility(apk ? View.VISIBLE : View.GONE);
+        fitnessDevices.setVisibility(apk ? View.GONE : View.VISIBLE);
         watch.setText(app.watchName().isEmpty() ? "选择 Watch" : "已配对 · " + app.watchName());
         boolean showBandAuth = !apk && app.usesBand() && app.link.canAuthorize();
         authorize.setVisibility(showBandAuth ? View.VISIBLE : View.GONE);
         last.setText(app.last);
         last.setVisibility(app.last.isEmpty() ? View.GONE : View.VISIBLE);
+        String vehicle = CardContent.text(app.card.content(), "widget_name");
+        controlVehicle.setText(vehicle);
+        controlVehicle.setVisibility(vehicle.isEmpty() ? View.GONE : View.VISIBLE);
         List<CardContent.Slot> slots = app.visibleSlots();
         if (itemPicker != null && (!pickerVehicle.equals(vehicleKey())
-                || slots.stream().noneMatch(slot -> slot.id().equals(pickerSlot)))) itemPicker.dismiss();
+                || slots.stream().noneMatch(slot -> slot.signature().equals(pickerSlot)))) itemPicker.dismiss();
         noSlots.setVisibility(slots.isEmpty() ? View.VISIBLE : View.GONE);
-        if (slots.isEmpty()) noSlots.setText(card == null ? "绑定卡片后可设置。" : "等候官方卡片显示按钮。");
+        if (slots.isEmpty()) noSlots.setText(card == null ? "绑定领克中号卡片后，这里会显示当前车辆的车控按钮。" : "等候官方卡片显示按钮。");
         while (rows.getChildCount() > slots.size()) rows.removeViewAt(rows.getChildCount() - 1);
         for (int i = 0; i < slots.size(); i++) {
             SlotRow row = (SlotRow) rows.getChildAt(i);
@@ -715,23 +690,29 @@ public final class MainActivity extends Activity {
     private final class SlotRow extends LinearLayout {
         private final ImageView preview;
         private final TextView title;
+        private final TextView status;
         private CardContent.Slot slot;
         private Drawable source;
 
         SlotRow(Context context) {
             super(context);
             setGravity(Gravity.CENTER_VERTICAL);
-            setBackground(frostedButton(getColor(R.color.control), false));
-            setMinimumHeight(dp(52));
-            setPadding(dp(12), dp(6), dp(12), dp(6));
+            setBackground(rowFeedback(false));
+            setMinimumHeight(dp(60));
+            setPadding(dp(14), dp(8), dp(14), dp(8));
             preview = new ImageView(context);
-            preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
             preview.setImageTintList(android.content.res.ColorStateList.valueOf(getColor(R.color.ink)));
             addView(preview, new LayoutParams(dp(32), dp(32)));
             title = text("", 16, getColor(R.color.ink));
-            title.setPadding(dp(8), 0, dp(8), 0);
+            title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            title.setPadding(dp(12), 0, dp(8), 0);
             addView(title, new LayoutParams(0, -2, 1));
+            status = text("", 14, getColor(R.color.muted));
+            status.setPadding(0, 0, dp(12), 0);
+            addView(status);
             addView(text("编辑", 14, getColor(R.color.link)));
+            setFocusable(true);
             setOnClickListener(v -> chooseItem(slot));
         }
 
@@ -750,10 +731,21 @@ public final class MainActivity extends Activity {
                 source = drawable;
             }
             slot = next;
-            int index = switch (slot.id()) { case "fr_unlock" -> 1; case "fr_window" -> 2; case "fr_kjck" -> 3; default -> 4; };
-            String name = app.displayName(slot);
-            String label = index + " · " + (name.isEmpty() ? "未选择控制项目" : name);
-            if (!label.contentEquals(title.getText())) title.setText(label);
+            ControlItem item = app.control(slot);
+            boolean disabled = app.disabledItem(slot);
+            String name = disabled ? "已停用的按钮"
+                    : item.category() == ControlCategory.OTHER ? "未识别的按钮" : item.category().title;
+            title.setText(name);
+            String state = disabled ? "" : switch (item.state()) {
+                case "open" -> item.category() == ControlCategory.LOCK ? "已解锁" : "已开";
+                case "closed" -> item.category() == ControlCategory.LOCK ? "已上锁" : "已关";
+                case "loading" -> "更新中";
+                case "momentary" -> "";
+                default -> "待核对";
+            };
+            status.setText(state);
+            status.setVisibility(state.isEmpty() ? View.GONE : View.VISIBLE);
+            setContentDescription(name + " " + state + "，编辑按钮类型");
         }
     }
 
@@ -762,16 +754,20 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseItem(CardContent.Slot slot) {
-        ControlCategory[] items = ControlCategory.values();
+        ControlCategory detected = ControlItem.detect(slot);
+        ControlCategory[] items = detected == ControlCategory.OTHER ? ControlCategory.values()
+                : new ControlCategory[]{detected, ControlCategory.OTHER};
+        int checked = java.util.Arrays.asList(items).indexOf(app.selectedItem(slot));
         String[] names = new String[items.length];
         for (int i = 0; i < items.length; i++) {
-            names[i] = items[i] == ControlCategory.OTHER ? "不选择（清除）" : items[i].title;
+            names[i] = items[i] == ControlCategory.OTHER ? "停用当前图标"
+                    : items[i] == detected ? items[i].title + "（自动识别）" : items[i].title;
         }
         String vehicle = vehicleKey();
         pickerVehicle = vehicle;
-        pickerSlot = slot.id();
+        pickerSlot = slot.signature();
         itemPicker = new AlertDialog.Builder(this).setTitle("选择按钮类型")
-                .setSingleChoiceItems(names, app.selectedItem(slot).ordinal(), (dialog, i) -> {
+                .setSingleChoiceItems(names, checked, (dialog, i) -> {
                     dialog.dismiss();
                     boolean saved = vehicle.equals(vehicleKey()) && app.selectItem(slot, items[i]);
                     if (!saved) toast("卡片已变化，请重新选择");
@@ -780,16 +776,19 @@ public final class MainActivity extends Activity {
                 .setOnDismissListener(dialog -> { if (itemPicker == dialog) itemPicker = null; })
                 .show();
     }
+    private void invalidateGlass() {
+        for (GlassPanel panel : glassPanels) panel.invalidate();
+    }
+
     private void section(String title, boolean inset) {
-        group=page;
-        addTitle(title,20);
-        group=new LinearLayout(this);
-        group.setOrientation(LinearLayout.VERTICAL);
-        if(inset) {
-            group.setBackground(glass(getColor(R.color.surface), night ? 0xaa : 0xb4, night ? 0x7c : 0x8d));
-            group.setPadding(dp(13),dp(13),dp(13),dp(13));
-        }
-        page.addView(group);
+        group = page;
+        addTitle(title, 20);
+        GlassPanel panel = new GlassPanel(this, glassBackdrop, night);
+        int side = dp(inset ? 14 : 6), vertical = dp(inset ? 12 : 5);
+        panel.setPadding(side, vertical, side, vertical);
+        glassPanels.add(panel);
+        page.addView(panel);
+        group = panel;
     }
 
     private Button typeButton(LinearLayout host,String title,boolean apk) {
@@ -807,15 +806,17 @@ public final class MainActivity extends Activity {
         if(button.getTag() != null && button.isSelected()==active) return;
         button.setTag(Boolean.TRUE);
         button.setSelected(active);
-        button.setTextColor(active?getColor(R.color.on_link):getColor(R.color.muted));
-        button.setBackground(frostedButton(getColor(active ? R.color.link : R.color.bg), active));
+        button.setTextColor(getColor(active ? R.color.link : R.color.ink));
+        button.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+        button.setBackgroundTintList(null);
+        button.setBackground(rowFeedback(active));
     }
 
     private void addTitle(String title, int size) {
         TextView t = line(title, size, night ? 0xffffffff : 0xff14232e);
         t.setShadowLayer(dp(3), 0, dp(1), night ? 0xb3000000 : 0xbbffffff);
         t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        t.setPadding(dp(3), dp(16), 0, dp(10));
+        t.setPadding(dp(2), dp(22), 0, dp(9));
     }
     private TextView text(String value, int size, int color) {
         TextView t = new TextView(this);
@@ -828,24 +829,28 @@ public final class MainActivity extends Activity {
     private Button button(String value, View.OnClickListener click) {
         Button b = new Button(this);
         b.setAllCaps(false); b.setText(value); b.setTextColor(getColor(R.color.ink)); b.setTextSize(15); b.setStateListAnimator(null);
-        b.setBackground(frostedButton(getColor(R.color.control), false));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(48)); lp.topMargin = dp(7);
+        b.setBackgroundTintList(null);
+        b.setBackground(rowFeedback(false));
+        b.setMinHeight(dp(48));
+        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        b.setPadding(dp(16), dp(8), dp(16), dp(8));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(5);
         group.addView(b, lp); b.setOnClickListener(click);
         return b;
     }
-    private Drawable frostedButton(int color, boolean selected) {
-        GradientDrawable surface = glass(color, selected ? 0xe1 : 0x79, selected ? 0xca : 0x4e);
+    private Drawable rowFeedback(boolean selected) {
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(android.graphics.Color.WHITE);
+        mask.setCornerRadius(dp(12));
+        GradientDrawable outline = null;
+        if (selected) {
+            outline = new GradientDrawable();
+            outline.setCornerRadius(dp(12));
+            outline.setColor(android.graphics.Color.TRANSPARENT);
+            outline.setStroke(dp(1), getColor(R.color.link));
+        }
         return new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x407ebeea), surface, null);
-    }
-
-    private GradientDrawable glass(int color, int topAlpha, int bottomAlpha) {
-        int rgb = color & 0x00ffffff;
-        GradientDrawable surface = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{(topAlpha << 24) | rgb, (bottomAlpha << 24) | rgb});
-        surface.setCornerRadius(dp(14));
-        surface.setStroke(dp(1), night ? 0x55d8eafb : 0x99ffffff);
-        return surface;
+                android.content.res.ColorStateList.valueOf(0x407ebeea), outline, mask);
     }
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }

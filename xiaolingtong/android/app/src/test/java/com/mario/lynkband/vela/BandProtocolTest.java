@@ -26,6 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -81,7 +82,21 @@ public class BandProtocolTest {
 
     @Test(timeout = 10000)
     public void usesNegotiatedWindowAndResendsOnlyTheRejectedSuffix() throws Exception {
-        assertEquals(BandProtocol.Result.CONFIRMED, exchange(true, true));
+        assertEquals(BandProtocol.Result.CONFIRMED, exchange(0, true, false, IdleProbe.NONE, true));
+    }
+
+    @Test(timeout = 10000)
+    public void sppPeerAdvertisingThreeCanRequireAnAckAfterTwoLargeParts() throws Exception {
+        assertEquals(BandProtocol.Result.CONFIRMED,
+                exchange(0, false, false, IdleProbe.NONE, false, Peer.SMALL_BUFFER));
+    }
+
+    @Test(timeout = 10000)
+    public void sppDisconnectShowsTheLastAcknowledgedPart() {
+        InstallFailure failure = assertThrows(InstallFailure.class,
+                () -> exchange(0, false, false, IdleProbe.NONE, false, Peer.CLOSE_AFTER_TWO));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("SPP V2"));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("已确认 2/20"));
     }
 
     @Test
@@ -144,6 +159,7 @@ public class BandProtocolTest {
     }
 
     private enum IdleProbe { NONE, REPLY, NO_REPLY }
+    private enum Peer { NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO }
 
     private static BandProtocol.Result exchange(int receiptCode, boolean rejectOnePart, boolean emptyConfirmation,
                                                 IdleProbe idleProbe) throws Exception {
@@ -152,11 +168,17 @@ public class BandProtocolTest {
 
     private static BandProtocol.Result exchange(int receiptCode, boolean rejectOnePart, boolean emptyConfirmation,
                                                 IdleProbe idleProbe, boolean ble) throws Exception {
-        byte[] rpkFixture = new byte[2500];
+        return exchange(receiptCode, rejectOnePart, emptyConfirmation, idleProbe, ble, Peer.NORMAL);
+    }
+
+    private static BandProtocol.Result exchange(int receiptCode, boolean rejectOnePart, boolean emptyConfirmation,
+                                                IdleProbe idleProbe, boolean ble, Peer peer) throws Exception {
+        byte[] rpkFixture = new byte[peer == Peer.NORMAL ? 2500 : 239322];
         new Random(5).nextBytes(rpkFixture);
         ExecutorService band = Executors.newSingleThreadExecutor();
         CountDownLatch authenticated = new CountDownLatch(1);
         CountDownLatch idleAcknowledged = new CountDownLatch(1);
+        AtomicInteger acknowledgedPercent = new AtomicInteger();
         try (PipedInputStream phoneIn = new PipedInputStream(8192);
              PipedOutputStream bandOut = new PipedOutputStream(phoneIn);
              PipedInputStream bandIn = new PipedInputStream(8192);
@@ -164,9 +186,9 @@ public class BandProtocolTest {
              BandWire wire = new BandWire(phoneIn, phoneOut);
              BandProtocol protocol = new BandProtocol(wire)) {
             Future<?> hardware = band.submit(() -> {
-                try (PipedOutputStream output = bandOut) {
-                    emulateBand(new DataInputStream(bandIn), output, rpkFixture, receiptCode, rejectOnePart, emptyConfirmation,
-                            authenticated, idleAcknowledged, idleProbe, ble);
+                try (DataInputStream input = new DataInputStream(bandIn); PipedOutputStream output = bandOut) {
+                    emulateBand(input, output, rpkFixture, receiptCode, rejectOnePart, emptyConfirmation,
+                            authenticated, idleAcknowledged, idleProbe, ble, peer, acknowledgedPercent);
                 }
                 return null;
             });
@@ -180,7 +202,9 @@ public class BandProtocolTest {
                 assertEquals(idleProbe == IdleProbe.REPLY, protocol.keepSessionAlive());
             }
             try {
-                BandProtocol.Result result = protocol.install(rpkFixture, 49, (stage, percent) -> {});
+                BandProtocol.Result result = protocol.install(rpkFixture, 49, (stage, percent) -> {
+                    if (percent > 0) acknowledgedPercent.set(percent);
+                });
                 hardware.get(2, TimeUnit.SECONDS);
                 return result;
             } catch (BandProtocol.InstallRejected rejection) {
@@ -195,7 +219,8 @@ public class BandProtocolTest {
 
     private static void emulateBand(DataInputStream input, PipedOutputStream output, byte[] rpk, int receiptCode,
                                     boolean rejectOnePart, boolean emptyConfirmation,
-                                    CountDownLatch authenticated, CountDownLatch idleAcknowledged, IdleProbe idleProbe, boolean ble)
+                                    CountDownLatch authenticated, CountDownLatch idleAcknowledged, IdleProbe idleProbe,
+                                    boolean ble, Peer peer, AtomicInteger acknowledgedPercent)
             throws Exception {
         if (!ble) {
             byte[] greeting = new byte[11];
@@ -205,7 +230,9 @@ public class BandProtocolTest {
         BandWire.Frame start = BandWire.decode(input);
         assertEquals(BandWire.SESSION, start.type());
         assertArrayEquals(hex(ble ? "0101030001000002020000fc03020008000402002823" : "0101030001000002020000fc03020020000402001027"), start.payload());
-        output.write(BandWire.encode(BandWire.SESSION, 0, rejectOnePart ? hex("020302000400") : new byte[]{2}));
+        byte[] startReply = rejectOnePart ? hex("020302000400") : new byte[]{2};
+        if (peer != Peer.NORMAL) startReply = hex("020302000300");
+        output.write(BandWire.encode(BandWire.SESSION, 0, startReply));
 
         BandWire.Frame nonceFrame = nextData(input);
         assertEquals(0, nonceFrame.sequence());
@@ -257,10 +284,14 @@ public class BandProtocolTest {
         reply(output, 4, hex(rejectOnePart ? "08141001b201061a0408001060" : "08141001b201041a020800"), toPhone);
         byte[] contentId = MessageDigest.getInstance("MD5").digest(rpk);
         assertArrayEquals(BandMessages.prepareTransfer(contentId, rpk.length), decrypted(nextData(input), toBand));
-        reply(output, 5, hex(rejectOnePart ? "08161000c2010412021000" : "08161000c20106120410002860"), toPhone);
+        int slice = peer == Peer.NORMAL ? 96 : 12288;
+        byte[] massReply = BandMessages.join(BandMessages.number(2, 0),
+                rejectOnePart ? new byte[0] : BandMessages.number(5, slice));
+        reply(output, 5, BandMessages.join(hex("08161000"),
+                BandMessages.bytes(24, BandMessages.bytes(2, massReply))), toPhone);
 
         ByteArrayOutputStream uploaded = new ByteArrayOutputStream();
-        int window = rejectOnePart ? 4 : (ble ? 8 : 18);
+        int window = rejectOnePart ? 4 : (ble ? 8 : 2);
         int firstPart = 1;
         if (rejectOnePart) {
             BandWire.Frame[] batch = new BandWire.Frame[window];
@@ -283,13 +314,17 @@ public class BandProtocolTest {
             int count = bytes.getShort() & 0xffff;
             assertTrue(count > 18);
             assertEquals(part, bytes.getShort() & 0xffff);
+            if (peer == Peer.CLOSE_AFTER_TWO && part == 3) return;
+            // Three of twenty parts fit at startup. In the next burst the peer closes if the
+            // sender reaches part six before processing the acknowledgement for part four.
+            if (peer == Peer.SMALL_BUFFER && part == 6 && acknowledgedPercent.get() < 20) return;
             uploaded.write(frame.payload(), 6, bytes.remaining());
             if (part == count && receiptCode >= 0) {
                 byte[] receipt = BandMessages.join(hex("08141002"), BandMessages.bytes(22,
                         BandMessages.bytes(4, BandMessages.number(1, receiptCode))));
                 reply(output, 6, receipt, toPhone);
             }
-            if (part % window == 0 || part == count) {
+            if (part % window == 0 || part == count || (peer == Peer.SMALL_BUFFER && part <= 4)) {
                 output.write(BandWire.encode(BandWire.ACK, frame.sequence(), new byte[0]));
                 output.flush();
             }

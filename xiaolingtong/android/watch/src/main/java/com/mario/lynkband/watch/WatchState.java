@@ -18,6 +18,7 @@ final class WatchState {
     private boolean legacyPhotoOnly;
     private boolean retryLegacyPhoto;
     private String carPhotoId = "";
+    WatchPhotoCache.Entry cachedPhoto;
     JSONArray actions = new JSONArray();
     String status = "等待手机连接", note = "";
     private JSONObject pending, choice;
@@ -159,7 +160,7 @@ final class WatchState {
         if (type.equals("prepare") && !canControl(action)) return null;
         JSONObject request = new JSONObject().put("v", 1).put("id", UUID.randomUUID().toString())
                 .put("type", type).put("visualActions", true).put("localWatchIcons", true)
-                .put("supportsControlState", true).put("carPhotoId", carPhotoId);
+                .put("supportsControlState", true).put("carPhotoId", cachedPhoto == null ? carPhotoId : cachedPhoto.id());
         if (!legacyPhotoOnly) request.put(WatchPhotoWire.HD_CAPABILITY, true);
         if ("status".equals(type)) request.put("watchSolar", true);
         if (type.equals("execute")) {
@@ -212,18 +213,27 @@ final class WatchState {
         JSONArray nextActions = reply.getJSONArray("actions");
         String nextStatus = reply.getString("status");
         String nextNote = reply.has("note") ? reply.getString("note") : note;
-        if (!nextData.optString("vehicle").equals(data.optString("vehicle"))) legacyPhotoOnly = false;
+        if (!nextData.optString("vehicle").equals(data.optString("vehicle"))) {
+            legacyPhotoOnly = false;
+            carPhoto = null;
+            carPhotoId = "";
+        }
         data = nextData;
         String incomingId = data.opt("carPhotoId") instanceof String id ? id : "";
         // An ID-only reply can reuse exactly the image we acknowledged on this connection.
         boolean hasPhotoBytes = data.remove("carPhoto") != null;
-        if (hasPhotoBytes || !carPhotoId.equals(incomingId)) {
+        if (!hasPhotoBytes && cachedPhoto != null && cachedPhoto.id().equals(incomingId)
+                && incomingId.equals(request.optString("carPhotoId")) && cachedPhoto.vehicle().equals(data.optString("vehicle"))) {
+            carPhoto = cachedPhoto.bitmap();
+            carPhotoId = incomingId;
+        } else if (hasPhotoBytes || !carPhotoId.equals(incomingId)) {
             carPhoto = decodedPhoto;
             carPhotoId = decodedPhoto == null ? "" : incomingId;
         }
+        cachedPhoto = null;
         retryLegacyPhoto = hasPhotoBytes && decodedPhoto == null && request.optBoolean(WatchPhotoWire.HD_CAPABILITY);
         if (retryLegacyPhoto) legacyPhotoOnly = true;
-        photoResolved = request.has("carPhotoId") && !retryLegacyPhoto;
+        photoResolved = request.has("carPhotoId") && !retryLegacyPhoto && (incomingId.isEmpty() || carPhoto != null);
         // Older phones still send PNGs with visual metadata. Keep them out of display and confirmation state.
         for (int i = 0; i < nextActions.length(); i++) {
             JSONObject item = nextActions.optJSONObject(i);
@@ -281,6 +291,7 @@ final class WatchState {
         cancel();
         carPhoto = null;
         carPhotoId = "";
+        cachedPhoto = null;
         legacyPhotoOnly = false;
         retryLegacyPhoto = false;
         photoResolved = true;

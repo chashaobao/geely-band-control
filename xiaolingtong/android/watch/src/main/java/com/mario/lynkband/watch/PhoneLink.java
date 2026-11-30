@@ -20,13 +20,15 @@ import java.util.concurrent.Executors;
 
 final class PhoneLink {
     interface Listener {
-        void connected();
+        void connected(WatchPhotoCache.Entry cached);
         void received(JSONObject message, Bitmap photo);
         void updateReceived(JSONObject message);
         void lost(String reason);
     }
     private final Handler main;
     private final Listener listener;
+    private final WatchPhotoCache photoCache;
+    private String phoneAddress;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
     private BluetoothSocket socket;
@@ -39,27 +41,36 @@ final class PhoneLink {
     private String pendingId;
     private long replyDeadline;
 
-    PhoneLink(Handler main, Listener listener) { this.main = main; this.listener = listener; }
+    PhoneLink(Handler main, Listener listener, WatchPhotoCache photoCache) {
+        this.main = main; this.listener = listener; this.photoCache = photoCache;
+    }
+
+    void cachePhoto(String vehicle, String id, String encoded) {
+        String address = phoneAddress;
+        worker.execute(() -> photoCache.write(address, vehicle, id, encoded));
+    }
 
     @SuppressLint("MissingPermission")
-    void connect(BluetoothAdapter adapter, String address) {
+    void connect(BluetoothAdapter adapter, String address, boolean loadPhoto) {
         close();
         try {
             BluetoothDevice phone = adapter.getRemoteDevice(address);
             if (phone.getBondState() != BluetoothDevice.BOND_BONDED) { listener.lost("请重新配对并选择手机"); return; }
             BluetoothSocket current = phone.createRfcommSocketToServiceRecord(WatchWire.SERVICE);
             socket = current;
+            phoneAddress = address;
             main.postDelayed(timeout, 12000);
             worker.execute(() -> {
                 try {
                     current.connect();
                     BufferedInputStream stream = new BufferedInputStream(current.getInputStream());
+                    WatchPhotoCache.Entry cached = loadPhoto ? photoCache.read(address) : null;
                     main.post(() -> {
                         if (socket != current) return;
                         main.removeCallbacks(timeout);
                         ready = true;
                         reader.execute(() -> readReplies(current, stream));
-                        listener.connected();
+                        listener.connected(cached);
                     });
                 } catch (IOException | SecurityException error) {
                     android.util.Log.i("WristLynkLink", "Bluetooth connect failed", error);

@@ -50,6 +50,7 @@ public class WristApp extends Application {
     XiaomiLink link;
     WatchServer watch;
     private SharedPreferences labels;
+    private final android.util.LruCache<String, ControlCategory> recentTypes = new android.util.LruCache<>(16);
     private static final long LOCKED_REFRESH_INTERVAL_MS = 5 * 60_000L;
     private long nextLockedRefresh;
     private String lockedRefreshTime;
@@ -58,6 +59,7 @@ public class WristApp extends Application {
     private boolean recoveringTheme;
     private final Runnable retryLegacyTheme = this::restoreLegacyTheme;
     private String readyVehicle = "";
+    private String lastDisplayedVehicle = "";
     private Runnable observer;
     String last = "";
 
@@ -294,12 +296,23 @@ public class WristApp extends Application {
         changed();
     }
 
-    private String vehicleKey() {
-        return card.identity() + "/" + CardContent.text(card.content(), "widget_name");
-    }
-
     private void updateReadyVehicle() {
-        String key = CardContent.readyForControls(card.content()) ? vehicleKey() : "";
+        View root = card.content();
+        String name = CardContent.text(root, "widget_name");
+        String displayed = card.identity() + "/" + name;
+        if (!name.isEmpty()) {
+            if (!lastDisplayedVehicle.isEmpty() && !lastDisplayedVehicle.equals(displayed)) {
+                operation.clear();
+                main.removeCallbacks(operationExpiry);
+                followUp.clear();
+                cardReceipt = "";
+                last = "";
+                voice.clear();
+                tickets.clear();
+            }
+            lastDisplayedVehicle = displayed;
+        }
+        String key = CardContent.readyForControls(root) ? displayed : "";
         if (key.equals(readyVehicle)) return;
         readyVehicle = key;
         // Changing panels invalidates preparation, not an already dispatched action.
@@ -318,9 +331,9 @@ public class WristApp extends Application {
             }
         }
         if (service && !card.bound() && card.autoBind() && !card.binding()) card.bind(null);
+        updateReadyVehicle();
         inspectCardPrompt();
         observeOperation();
-        updateReadyVehicle();
         changed();
     }
 
@@ -331,7 +344,8 @@ public class WristApp extends Application {
         String state = "unknown";
         for (CardContent.Slot slot : visibleSlots()) {
             if (key.equals(slot.bindingKey())) {
-                state = control(slot).state();
+                ControlItem current = control(slot);
+                if (slot.loading() || operation.tracksItem(current.category().title)) state = current.state();
                 break;
             }
         }
@@ -398,16 +412,34 @@ public class WristApp extends Application {
     List<CardContent.Slot> visibleSlots() { return CardContent.visibleSlots(card.content(), card.identity()); }
 
     ControlCategory selectedItem(CardContent.Slot slot) {
-        String key = "item:" + slot.bindingKey();
-        if (labels.contains(key)) return ControlCategory.resolve(labels.getString(key, "OTHER"), "");
-        // Carry over the old icon-specific selection when this vehicle and icon are seen again.
-        ControlCategory previous = ControlCategory.resolve(labels.getString("category:" + slot.signature(), ""),
-                labels.getString(slot.signature(), ""));
-        if (previous != ControlCategory.OTHER) labels.edit().putString(key, previous.name()).apply();
-        return previous;
+        String key = "iconType:" + slot.signature();
+        String assigned = labels.getString(key, "");
+        if (assigned.isEmpty() && slot.icon() != null && !slot.loading()
+                && "OTHER".equals(labels.getString("item:" + slot.bindingKey(), ""))) {
+            // An explicit disable from an older version applies to the currently visible glyph.
+            labels.edit().remove("item:" + slot.bindingKey()).putString(key, "OTHER").apply();
+            assigned = "OTHER";
+        }
+        if (slot.loading()) {
+            ControlCategory lastType = recentTypes.get(slot.bindingKey());
+            return lastType != null ? lastType : ControlCategory.resolve(labels.getString("item:" + slot.bindingKey(), ""), "");
+        }
+        recentTypes.remove(slot.bindingKey());
+        if ("OTHER".equals(assigned)) return ControlCategory.OTHER;
+        ControlCategory detected = ControlItem.detect(slot);
+        if (detected != ControlCategory.OTHER) {
+            recentTypes.put(slot.bindingKey(), detected);
+            return detected;
+        }
+        if (!assigned.isEmpty()) return ControlCategory.resolve(assigned, "");
+        return ControlCategory.resolve(labels.getString("category:" + slot.signature(), ""), labels.getString(slot.signature(), ""));
     }
 
-    private ControlItem control(CardContent.Slot slot) {
+    boolean disabledItem(CardContent.Slot slot) {
+        return "OTHER".equals(labels.getString("iconType:" + slot.signature(), ""));
+    }
+
+    ControlItem control(CardContent.Slot slot) {
         return ControlItem.resolve(selectedItem(slot), slot);
     }
 
@@ -416,8 +448,10 @@ public class WristApp extends Application {
 
     boolean selectItem(CardContent.Slot selected, ControlCategory item) {
         for (CardContent.Slot current : visibleSlots()) {
-            if (!current.bindingKey().equals(selected.bindingKey())) continue;
-            labels.edit().putString("item:" + current.bindingKey(), item.name()).apply();
+            if (!current.signature().equals(selected.signature()) || current.loading()) continue;
+            ControlCategory detected = ControlItem.detect(current);
+            if (item != ControlCategory.OTHER && detected != ControlCategory.OTHER && item != detected) return false;
+            labels.edit().putString("iconType:" + current.signature(), item.name()).apply();
             disarm();
             return true;
         }

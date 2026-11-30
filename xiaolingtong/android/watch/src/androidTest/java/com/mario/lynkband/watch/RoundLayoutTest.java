@@ -504,6 +504,58 @@ public class RoundLayoutTest {
         }
     }
 
+    @Test public void hidingCarModelCollapsesBothImagesAndSurvivesReopening() throws Exception {
+        activity = (WatchActivity) device.startActivitySync(new Intent(device.getTargetContext(), WatchActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        android.content.Context isolated = new android.content.ContextWrapper(screenContext(true)) {
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                return super.getSharedPreferences("photoVisibilityTest-" + name, mode);
+            }
+        };
+        SharedPreferences prefs = isolated.getSharedPreferences("watchTheme", 0);
+        prefs.edit().clear().apply();
+        try {
+            FutureTask<Void> check = new FutureTask<>(() -> {
+                WatchFace.Controls events = new WatchFace.Controls() {
+                    public void refresh() {} public void prepare(JSONObject item) {}
+                    public void confirm() {} public void cancel() {} public void pair() {} public void reconnect() {}
+                };
+                state.actions.put(new JSONObject().put("slot", "a").put("label", "按钮"));
+                state.photoResolved = true;
+                face = new WatchFace(isolated, events);
+                activity.setContentView(face);
+                face.show(state, true, true);
+                layout();
+                assertNotNull(find(face, "默认领克车图"));
+                int withPhoto = find(face, "按钮").getTop();
+                find(face, "设置").performClick();
+                find(face, "显示车模 · 开").performClick();
+                find(face, "返回车况").performClick();
+                layout();
+                assertNull(find(face, "默认领克车图"));
+                assertTrue(find(face, "按钮").getTop() < withPhoto);
+                state.carPhoto = Bitmap.createBitmap(8, 4, Bitmap.Config.ARGB_8888);
+                face = new WatchFace(isolated, events);
+                activity.setContentView(face);
+                face.show(state, true, true);
+                layout();
+                assertNull(find(face, "车模图"));
+                find(face, "设置").performClick();
+                find(face, "显示车模 · 关").performClick();
+                find(face, "返回车况").performClick();
+                layout();
+                assertNotNull(find(face, "车模图"));
+                assertEquals(withPhoto, find(face, "按钮").getTop());
+                return null;
+            });
+            device.runOnMainSync(check);
+            check.get();
+        } finally {
+            prefs.edit().clear().apply();
+            device.runOnMainSync(activity::finish);
+        }
+    }
+
     @Test public void photoTracksTheCurrentSnapshotBetweenEnergyAndControls() throws Exception {
         activity = (WatchActivity) device.startActivitySync(new Intent(device.getTargetContext(), WatchActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -684,6 +736,35 @@ public class RoundLayoutTest {
         });
         device.runOnMainSync(check);
         check.get();
+    }
+
+    @Test public void coldStartCacheRequiresMatchingPhoneVehicleAndDigest() throws Exception {
+        File directory = java.nio.file.Files.createTempDirectory(device.getTargetContext().getCacheDir().toPath(), "model-").toFile();
+        WatchPhotoCache cache = new WatchPhotoCache(directory);
+        JSONObject image = photoFixture(Bitmap.CompressFormat.PNG, 128, 64, Color.BLUE);
+        String id = image.getString("carPhotoId"), encoded = image.getString("carPhoto");
+        try {
+            cache.write("phone-a", "car-a", id, encoded);
+            assertNull(cache.read("phone-b"));
+            for (String vehicle : new String[]{"car-a", "car-b"}) {
+                state.offline("waiting");
+                state.cachedPhoto = new WatchPhotoCache(directory).read("phone-a");
+                assertNotNull(state.cachedPhoto);
+                assertNull(state.carPhoto);
+                JSONObject request = state.request("status", null, 1);
+                assertEquals(id, request.getString("carPhotoId"));
+                JSONObject data = new JSONObject().put("vehicle", vehicle).put("carPhotoId", id);
+                state.apply(new JSONObject().put("id", request.get("id")).put("v", 1).put("data", data)
+                        .put("actions", new JSONArray()).put("status", "connected"), null, 2);
+                assertEquals(vehicle.equals("car-a"), state.carPhoto != null);
+                assertEquals(vehicle.equals("car-a") ? id : "", state.request("status", null, 3).getString("carPhotoId"));
+            }
+            cache.write("phone-a", "car-a", id, "broken");
+            assertNull(cache.read("phone-a"));
+        } finally {
+            new File(directory, "last-vehicle-photo.json").delete();
+            directory.delete();
+        }
     }
 
     private void showPhotoReply(String expectedId, JSONObject data) throws Exception {

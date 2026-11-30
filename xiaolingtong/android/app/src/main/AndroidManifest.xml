@@ -41,6 +41,7 @@
             android:label="小领通 · 米家语音车控" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
         </service>
+        <activity android:name=".FitnessDevicesActivity" android:exported="false" android:label="运动健康设备"/>
         <service android:name=".BandService" android:exported="false" android:foregroundServiceType="connectedDevice"/>
         <receiver android:name=".RestoreCommunication" android:exported="false">
             <intent-filter>

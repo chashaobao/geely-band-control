@@ -19,6 +19,7 @@ final class CardOperation {
 
     boolean active() { return !binding.isEmpty(); }
     String bindingKey() { return binding; }
+    boolean tracksItem(String name) { return name.equals(item); }
     void clear() { binding = ""; }
 
     String observe(String key, String state, long now) {

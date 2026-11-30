@@ -64,6 +64,7 @@ final class WatchFace extends FrameLayout {
     private Screen screen = Screen.STATUS;
     private static final String SCENE_KEY = "scene";
     private static final String CONTROL_LIST_KEY = "controlListLayout";
+    private static final String SHOW_CAR_PHOTO_KEY = "showCarPhoto";
     private final android.content.SharedPreferences themeSettings;
     private final WatchThemes themes;
     private boolean localSolarNight, solarNight;
@@ -71,6 +72,8 @@ final class WatchFace extends FrameLayout {
     private Context palette;
     private boolean online, paired;
     private boolean controlList;
+    private boolean showCarPhoto;
+    boolean showsCarPhoto() { return showCarPhoto; }
     private boolean wasConfirming;
     private long confirmShownAt;
     private float scale;
@@ -93,6 +96,7 @@ final class WatchFace extends FrameLayout {
         this.events = events;
         themeSettings = context.getSharedPreferences("watchTheme", Context.MODE_PRIVATE);
         controlList = themeSettings.getBoolean(CONTROL_LIST_KEY, false);
+        showCarPhoto = themeSettings.getBoolean(SHOW_CAR_PHOTO_KEY, true);
         themes = new WatchThemes(context);
         motion = new AmbientMotion(context);
         motion.setCenterCrop(true);
@@ -219,6 +223,7 @@ final class WatchFace extends FrameLayout {
                         + "|"
                         + (model.carPhoto != null)
                         + model.photoResolved
+                        + "|" + showCarPhoto
                         + model.data
                         + "|"
                         + model.actions
@@ -362,7 +367,7 @@ final class WatchFace extends FrameLayout {
         connectionRow.addView(connectionText);
         put(connectionRow, 76, 199, 328, 28);
 
-        if (model.carPhoto == null && !model.photoResolved) return 246;
+        if (!showCarPhoto || (model.carPhoto == null && !model.photoResolved)) return 246;
         ImageView photo = new ImageView(getContext());
         photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         if (model.carPhoto != null) {
@@ -635,6 +640,13 @@ final class WatchFace extends FrameLayout {
         actionButton("接收手机更新", "", false, y, events::receiveUpdate);
         y += 102;
         actionButton("主题和昼夜", "", false, y, () -> go(Screen.THEME));
+        y += 102;
+        actionButton("显示车模 · " + (showCarPhoto ? "开" : "关"), "", false, y, () -> {
+            showCarPhoto = !showCarPhoto;
+            themeSettings.edit().putBoolean(SHOW_CAR_PHOTO_KEY, showCarPhoto).apply();
+            homeOffset = 0;
+            drawPage();
+        });
         y += 102;
         if (canChooseControlLayout()) {
             actionButton("车控布局 · " + (controlList ? "列表" : "网格"), "", false, y, () -> go(Screen.CONTROLS));

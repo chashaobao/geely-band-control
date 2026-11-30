@@ -100,6 +100,37 @@ function assertNoPhotoFields(request) {
   for (const key of ['bandPhoto','bandPhotoHd','carPhotoId','photoOffset','photoTransferId']) assert.equal(key in request, false, key)
 }
 
+test('car model setting survives restart and suppresses late photo replies and fallback rows', () => {
+  const saved = new Map()
+  const store = {
+    get({key, success}) { success(saved.get(key)) },
+    set({key, value}) { saved.set(key, value) }
+  }
+  const row = (s, type) => s.feed().children.find(item => item.type === type)
+  const s = setup(undefined, false, 12, store)
+  assert.equal(s.sent[0].bandPhotoHd, true)
+  s.page.showSettings()
+  assert.equal(row(s, 'photoSetting').children[0].value, '显示车模 · 开')
+  row(s, 'photoSetting').children[0].click()
+  s.page.home()
+  s.reply({data:{vehicle:'测试车辆'}})
+  assert.equal(s.page.photoFallback, false)
+  assert.equal(row(s, 'carPhoto'), undefined)
+
+  const reopened = setup(undefined, false, 12, store)
+  assertNoPhotoFields(reopened.sent[0])
+  assert.equal(reopened.sent[0].bandTheme, true)
+  reopened.reply()
+  reopened.page.showSettings()
+  assert.equal(row(reopened, 'photoSetting').children[0].value, '显示车模 · 关')
+  row(reopened, 'photoSetting').children[0].click()
+  reopened.page.home()
+  reopened.timers.get(reopened.page.pollTimer).fn()
+  assert.equal(reopened.sent.at(-1).bandPhotoHd, true)
+  reopened.reply()
+  assert.equal(row(reopened, 'carPhoto').children[0].src, '/common/default-vehicle.png')
+})
+
 test('standard home assembles a PNG, reuses its cached URI and unmounts stale photos', () => {
   const s = photoSession()
   assert.equal(s.sent[0].bandPhoto, true)
@@ -460,6 +491,43 @@ test('cold and warm photo timing with a frame-limited .37 phone', t => {
   assert.deepEqual(cold, {idleMs:288, chunks:10, replies:10})
   assert.deepEqual(warm, {idleMs:0, chunks:0, replies:1})
   assert.equal(s.writes.length, 1)
+})
+
+test('verified persistent PNG survives a cold start and vehicle or byte changes request a new copy', () => {
+  const disk = new Map(), metadata = new Map()
+  const file = {
+    writeText({success}) { success() },
+    writeArrayBuffer({uri, buffer, success}) { disk.set(uri, new Uint8Array(buffer)); success() },
+    readArrayBuffer({uri, success}) { if (disk.has(uri)) success({buffer:disk.get(uri)}) },
+    delete({uri, complete}) { disk.delete(uri); complete() }
+  }
+  const store = {
+    set({key, value}) { metadata.set(key, value) },
+    get({key, success}) { success(metadata.get(key)) }
+  }
+  const start = () => setup(undefined, false, 12, store, file)
+  const s = start()
+  s.reply({data:{vehicle:'A', carPhotoId:'model', carPhotoChunk:encoded, carPhotoMime:'image/png',
+    carPhotoOffset:0, carPhotoLength:encoded.length}})
+  assert.ok(s.page.photoSrc)
+  const uri = s.page.photoSrc
+  s.page.onDestroy()
+  const same = start()
+  assert.equal(same.page.photoSrc, '')
+  assert.equal(same.sent[0].carPhotoId, 'model')
+  same.reply({data:{vehicle:'A', carPhotoId:'model'}})
+  assert.equal(same.page.photoSrc, uri)
+  same.page.onDestroy()
+  const changed = start()
+  assert.equal(changed.sent[0].carPhotoId, 'model')
+  changed.reply({data:{vehicle:'B', carPhotoId:'model'}})
+  assert.equal(changed.page.photoSrc, '')
+  assert.equal(changed.page.photoFile, null)
+  changed.page.onDestroy()
+  const damaged = new Uint8Array(png)
+  damaged[36] ^= 1
+  disk.set(uri, damaged)
+  assert.equal(start().sent[0].carPhotoId, '')
 })
 
 test('a suspended completed photo requires a fresh vehicle and photo ID, and is deleted on destroy', () => {
@@ -1225,8 +1293,9 @@ for (const [width, height, shape, themed] of [
     s.feed().children.find(row => row.type === 'settings').children[0].click()
     assert.ok(s.feed().children.some(row => row.type === 'settingsRefresh'))
     assert.equal(s.feed().children.some(row => row.type === 'scene'), themed)
+    assert.equal(s.feed().children.some(row => row.type === 'photoSetting'), themed)
     s.feed().children.find(row => row.type === 'back').children[0].click()
-    assert.equal(reads, themed ? 3 : 0) // Scene, solar settings and downloaded artwork.
+    assert.equal(reads, themed ? 4 : 0) // Car photo visibility, scene, solar settings and downloaded artwork.
     assert.equal(image(), themed ? '/common/sky/night.png' : undefined)
     s.reply({data:{battery:'50%', vehicle:'纯电车'}})
     assert.ok(s.feed().children.some(row => row.type === 'batteryOnly'))

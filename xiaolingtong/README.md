@@ -1,6 +1,8 @@
 # 小领通
 
-独立的 Android 手机伴侣，可搭配支持 APK 安装的 Android 手表或小米 Vela 穿戴设备。手机伴侣为 0.3.62，Watch 为 0.3.42，Vela 穿戴端为 0.2.34。车辆数据来自中国版领克 App 4.3.1 的官方中号卡片。手表和手环首页底部的「刷新车况」会显示上次更新时间，点整行即可刷新。
+独立的 Android 手机伴侣，可搭配支持 APK 安装的 Android 手表或小米 Vela 穿戴设备。此分支的手机伴侣为 0.3.64，Watch 为 0.3.43，Vela 穿戴端为 0.2.35。车辆数据来自中国版领克 App 4.3.1 的官方中号卡片。手表和手环首页底部的「刷新车况」会显示上次更新时间，点整行即可刷新。
+
+[下载两个 APK、两种屏型的 RPK 和 SHA-256 校验文件](downloads/xiaolingtong-v0.3.64/)。这些安装包可手动安装。首次通过蓝牙给 Vela 安装 RPK 时，需输入一次设备 AuthKey；认证成功后，手机可复用本机保存的密钥。
 
 手机 APK 与 Vela RPK 的包名均为 `com.mario.lynkband.phone`。从旧包名切换时，先暂停旧手机伴侣的后台通信，首次打开新版后重新绑定卡片、选择手表并授权。在 Vela 手环上请安装配套 RPK。[小米设备通信说明](https://iot.mi.com/vela/quickapp/zh/features/network/interconnect.html)
 
@@ -79,6 +81,8 @@ Windows、JDK 17 或 21、Android SDK Platform 36、Node.js / npm、Git for Wind
 ```powershell
 .\scripts\build.ps1
 ```
+
+手机 APK 统一命名为 `lynk-companion-phone-<versionName>.apk`。测试版使用 `主.次.修订-test.序号`，整套测试产物和校验文件存入 `artifacts/<versionName>/`。正式版继续在 `artifacts/` 提供在线更新所需的固定文件名。
 
 构建脚本从小米官方样例下载指定版本的通信 SDK，校验哈希，以同一证书生成两个 release APK 和两种屏型的 release RPK，运行手机和 Watch 5 单测、Android lint 和已编译手环页面的协议测试。产物和 SHA-256 校验文件在 `artifacts/`，签名别名为 `mario`。下载用 APK 的文件名包含各自的版本号，固定文件名仍供旧版在线更新使用。首次构建请通过环境变量 `LYNK_SIGNING_PASSWORD` 提供密钥库密码。备份本机 `.local/mario/`，后续构建复用它。曾在本机构建旧版时会沿用原证书，以支持覆盖安装。依赖与授权说明见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。
 
