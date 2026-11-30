@@ -167,7 +167,19 @@ public class BandProtocolTest {
         assertTrue(error.getMessage(), error.getMessage().contains("已确认 2/20 片"));
     }
 
-    private enum Peer { NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO, REJECT_THIRD }
+    @Test(timeout = 10000)
+    public void lastSentBatchIsDistinctFromAcknowledgedPartsAfterFourteen() {
+        var error = assertThrows(InstallFailure.class,
+                () -> exchange(0, false, false, IdleProbe.NONE, false, Peer.CLOSE_AFTER_SIXTEEN));
+        String message = error.getMessage();
+        assertTrue(message, message.contains("已确认 14/20 片"));
+        assertTrue(message, message.contains("第 15 片"));
+        assertTrue(message, message.contains("本批已写入至第 16 片"));
+        assertTrue(message, message.contains("第 1 次发送"));
+        assertTrue(message, message.contains("毫秒"));
+    }
+
+    private enum Peer { NORMAL, SMALL_BUFFER, CLOSE_AFTER_TWO, REJECT_THIRD, CLOSE_AFTER_SIXTEEN }
 
     private static BandProtocol.Result exchange(int receiptCode, boolean rejectOnePart, boolean emptyConfirmation,
                                                 IdleProbe idleProbe) throws Exception {
@@ -323,6 +335,7 @@ public class BandProtocolTest {
             assertTrue(count > 18);
             assertEquals(part, bytes.getShort() & 0xffff);
             if (peer == Peer.CLOSE_AFTER_TWO && part == 3) return;
+            if (peer == Peer.CLOSE_AFTER_SIXTEEN && part == 16) return;
             if (peer == Peer.REJECT_THIRD && part == 4) {
                 reply(output, 6, BandMessages.join(hex("08141002"), BandMessages.bytes(22,
                         BandMessages.bytes(4, BandMessages.number(1, receiptCode)))), toPhone);

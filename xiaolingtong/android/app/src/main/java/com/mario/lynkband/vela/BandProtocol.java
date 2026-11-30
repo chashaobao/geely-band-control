@@ -388,10 +388,11 @@ final class BandProtocol implements AutoCloseable {
                     wire.write(frames[index]);
                 } catch (IOException failure) {
                     trace.event("transfer.write_failed_at", "part", firstPart + index, "seq", (firstSequence + index) & 0xff);
-                    throw transferFailure("写入", firstPart + index, firstPart + next - 1, totalParts, failure);
+                    throw transferFailure("写入", firstPart + index, firstPart + next - 1, totalParts, failure, "");
                 }
             }
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            long waitStarted = System.nanoTime();
+            long deadline = waitStarted + TimeUnit.SECONDS.toNanos(10);
             try {
                 while (next < frames.length) {
                     BandWire.Frame frame = receive(deadline);
@@ -422,21 +423,26 @@ final class BandProtocol implements AutoCloseable {
             } catch (InstallFailure | SessionRestarted specific) {
                 throw specific;
             } catch (IOException failure) {
-                throw transferFailure("等待设备确认", firstPart + next, firstPart + next - 1, totalParts, failure);
+                long waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStarted);
+                String batch = "本批已写入至第 " + (firstPart + frames.length - 1) + " 片，第 " + (attempt + 1)
+                        + " 次发送，已等待 " + waited + " 毫秒。";
+                throw transferFailure("等待设备确认", firstPart + next, firstPart + next - 1, totalParts, failure, batch);
             }
         }
         if (next != frames.length) {
-            throw transferFailure("重试后仍未确认", firstPart + next, firstPart + next - 1, totalParts, null);
+            throw transferFailure("重试后仍未确认", firstPart + next, firstPart + next - 1, totalParts, null, "");
         }
         trace.event("transfer.window_acked", "through_part", firstPart + frames.length - 1,
                 "seq", (firstSequence + frames.length - 1) & 0xff);
     }
 
-    private InstallFailure transferFailure(String operation, int part, int acknowledged, int total, IOException cause) {
+    private InstallFailure transferFailure(String operation, int part, int acknowledged, int total, IOException cause, String batch) {
         String detail = transport + " 发送 RPK 失败（已确认 " + acknowledged + "/" + total + " 片）。"
                 + operation + "第 " + part + " 片";
-        if (cause instanceof EOFException) return new InstallFailure(detail + "时连接已关闭。", cause);
-        return new InstallFailure(detail + (cause == null ? "。" : "时连接出错。"), cause);
+        if (cause instanceof EOFException || (cause != null && "bt socket closed, read return: -1".equals(cause.getMessage()))) {
+            return new InstallFailure(detail + "时连接已关闭。" + batch, cause);
+        }
+        return new InstallFailure(detail + (cause == null ? "。" : "时连接出错。") + batch, cause);
     }
 
     static int transferSlice(int mass, int app) {
